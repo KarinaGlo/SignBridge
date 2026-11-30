@@ -1,0 +1,121 @@
+{
+  "model": "SignBridge-XMF (Late Fusion (decision-level) | video=transformer citra=efficientnet_b0 audio=cnn_transformer teks=transformer)",
+  "task": "gloss",
+  "classes": [
+    "AIR",
+    "BELAJAR",
+    "CARI",
+    "HARI",
+    "INGAT",
+    "LAGI",
+    "MAAF",
+    "MAKAN",
+    "MOTOR",
+    "SAYA",
+    "TERIMA_KASIH",
+    "TULI",
+    "APA",
+    "SIAPA",
+    "KAPAN",
+    "DIMANA",
+    "MENGAPA",
+    "BAGAIMANA",
+    "MERAH",
+    "KUNING",
+    "HIJAU",
+    "HITAM",
+    "DENGAR",
+    "BERANGKAT",
+    "DATANG",
+    "TEMAN",
+    "KELUARGA",
+    "RUMAH",
+    "PAGI",
+    "SIANG",
+    "SORE",
+    "MALAM"
+  ],
+  "modalities": [
+    "video",
+    "image",
+    "audio",
+    "text"
+  ],
+  "inputs": {
+    "pose": [
+      1,
+      64,
+      86,
+      3
+    ],
+    "frames": [
+      1,
+      16,
+      3,
+      112,
+      112
+    ],
+    "audio": [
+      1,
+      40000
+    ],
+    "text": [
+      1,
+      64
+    ],
+    "modality_mask": [
+      1,
+      4
+    ]
+  },
+  "outputs": [
+    "logits",
+    "modality_weights",
+    "modality_logits"
+  ],
+  "pose_frames": 64,
+  "image_frames": 16,
+  "image_side": 112,
+  "audio_sr": 16000,
+  "audio_samples": 40000,
+  "text_len": 64,
+  "text_alphabet": "abcdefghijklmnopqrstuvwxyz0123456789 .,?!-'",
+  "text_pad_id": 0,
+  "text_unk_id": 1,
+  "text_offset": 2,
+  "person_crop": {
+    "side_x_shoulder": 3.6,
+    "center_shift": 0.35
+  },
+  "hand_crop_margin": 0.25,
+  "frames_range": "0..255 RGB (normalisasi ImageNet di dalam model)",
+  "imagenet_mean": [
+    0.485,
+    0.456,
+    0.406
+  ],
+  "imagenet_std": [
+    0.229,
+    0.224,
+    0.225
+  ],
+  "params": 5012256,
+  "onnx_parity_max_abs_diff": 0.0005986690521240234,
+  "onnx_parity_max_rel_diff": 7.54216579928837e-05,
+  "opset": 17,
+  "trained_protocol": "final",
+  "best_epoch": 38,
+  "metrics": {
+    "n": 140,
+    "loss": 0.12623434492519925,
+    "accuracy": 0.9928571428571429,
+    "macro_f1": 0.9936868686868687,
+    "top5": 1.0,
+    "mean_modality_weights": [
+      0.6453999876976013,
+      0.3546000123023987,
+      0.0,
+      0.0
+    ]
+  }
+}

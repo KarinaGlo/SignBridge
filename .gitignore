@@ -90,3 +90,4 @@ data/xmf/
 data/xmf_synth/
 outputs/xmf/_synth*/
 configs/xmf_synth_*.yaml
+web/model/*_backup.*
