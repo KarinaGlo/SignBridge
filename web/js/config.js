@@ -35,7 +35,20 @@ export const APP_CONFIG = {
   autoSpeakMarginThreshold: 0.10,    // Selisih probabilitas top-1 terhadap top-2 untuk auto-bicara
   confidenceThreshold: 0.35,        // Ambang batas penerimaan moderat
   marginThreshold: 0.08,            // Selisih probabilitas moderat
-  speechCooldownMs: 1200            // Jeda minimum antar ucapan TTS otomatis (1.2 detik)
+  speechCooldownMs: 1200,           // Jeda minimum antar ucapan TTS otomatis (1.2 detik)
+
+  // Gerbang keputusan khusus model XMF (gloss). Model fusion selalu memberi softmax yang
+  // "yakin" walau input bukan isyarat, jadi ambangnya harus lebih ketat dari M0.
+  xmf: {
+    allowStaticHold: false,          // Jalur "isyarat statis" dimatikan: tangan diam = ruang ejaan jari
+    minActiveDurationMs: 450,        // Gerakan < 0,45 dtk (angkat/turun tangan) tidak diklasifikasi
+    autoSpeakConfidence: 0.70,       // Ambang auto-terima kata
+    autoSpeakMargin: 0.25,           // Selisih top-1 vs top-2
+    requirePoseAgreement: true,      // Prediksi cabang pose (video) harus sama dengan hasil fusion
+    imageVetoConfidence: 0.60,       // Cabang citra boleh membatalkan bila yakin >= ini DAN beda label
+    alphabetCooldownMs: 1500,        // Setelah huruf keluar, abaikan segmen kata pendek selama ini
+    alphabetMinConfidence: 0.60      // Ambang suara voting huruf
+  }
 };
 
 /**

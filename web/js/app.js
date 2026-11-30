@@ -431,8 +431,11 @@ class SignBridgeApp {
             // Mode HIBRID (Default):
             // 1. Pengenal isyarat kata (BISINDO dinamis) — XMF fusion video+citra
             this.recognizer.pushFrame(kp86, { hasVisibleHand, timestamp: now });
-            // 2. Jika pengenal kata IDLE dan ada tangan terangkat, evaluasi ejaan jari A-Z
-            if (this.recognizer.state === SIGN_STATE.IDLE && activeHand) spell();
+            // 2. Ejaan jari A-Z jalan selama pengenal kata tidak sedang merekam gerakan.
+            //    (Sebelumnya hanya saat IDLE, padahal tangan diam di depan dada memicu jalur
+            //    isyarat statis sehingga alfabet tidak pernah sempat jalan.)
+            const st = this.recognizer.state;
+            if (activeHand && st !== SIGN_STATE.RECORDING && st !== SIGN_STATE.CLASSIFYING) spell();
           }
         }
       }
@@ -779,6 +782,7 @@ class SignBridgeApp {
     if (this.currentAppTab === "panel-recorder") return;
     if (!pred || !pred.letter) return;
     const letter = String(pred.letter).toUpperCase();
+    this.recognizer?.noteAlphabetEmitted?.();
     this.spelledLetters.push(letter);
     this.renderSpelledWord();
 

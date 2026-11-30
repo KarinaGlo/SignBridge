@@ -366,7 +366,8 @@ export class SignRecognizer {
    */
   getDynamicThresholds(fps = 20) {
     const safeFps = Math.max(10, Math.min(60, Number(fps) || 20));
-    const minActive = Math.max(4, Math.round(safeFps * ((APP_CONFIG.minActiveDurationMs || 250) / 1000)));
+    const minActiveMs = this.minActiveDurationMs || APP_CONFIG.minActiveDurationMs || 250;
+    const minActive = Math.max(4, Math.round(safeFps * (minActiveMs / 1000)));
     const pauseFrames = Math.max(3, Math.round(safeFps * ((APP_CONFIG.pauseDurationMs || 250) / 1000)));
     const maxActive = Math.min(64, Math.max(20, Math.round(safeFps * ((APP_CONFIG.maxActiveDurationMs || 2200) / 1000))));
     const holdFrames = Math.max(6, Math.round(safeFps * ((APP_CONFIG.holdDurationMs || 500) / 1000)));
@@ -543,6 +544,7 @@ export class SignRecognizer {
     // 4. Dukungan Isyarat Statis Terarah (HANYA jika tangan di area atas: Dahi, Muka, atau Dada)
     //    Lokasi 0=Kepala/Dahi, 1=Mulut/Dagu, 2=Dada. JANGAN aktif jika di ruang netral bawah.
     if (
+      this.allowStaticHold !== false &&
       currentPhono.location <= 2 &&
       currentPhono.signature !== this.lockedSignature &&
       now - this.lastInferAt >= 1000
@@ -741,12 +743,16 @@ export class SignRecognizer {
     const autoSpeakMargin = this.autoSpeakMarginThreshold || 0.10;
     const margin = top3.length > 1 ? best.confidence - top3[1].confidence : best.confidence;
 
-    const canAutoSpeak = best.confidence >= autoSpeakConf && margin >= autoSpeakMargin;
-    const candidateAvailable = best.confidence >= candidateConf;
+    // Gerbang tambahan dari subclass (mis. XMF: cabang pose & citra harus sepakat)
+    const extraReject = typeof this.extraRejection === "function" ? this.extraRejection(best, rawSequence) : null;
+    const canAutoSpeak = best.confidence >= autoSpeakConf && margin >= autoSpeakMargin && !extraReject;
+    const candidateAvailable = best.confidence >= candidateConf && !extraReject;
 
     let rejectionReason = null;
     if (!canAutoSpeak) {
-      if (best.confidence < candidateConf) {
+      if (extraReject) {
+        rejectionReason = extraReject;
+      } else if (best.confidence < candidateConf) {
         rejectionReason = "below_confidence";
       } else if (best.confidence < autoSpeakConf) {
         rejectionReason = "needs_confirmation";

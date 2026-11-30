@@ -15,6 +15,7 @@
  */
 
 import { SignRecognizer } from "./recognizer.js";
+import { APP_CONFIG } from "./config.js";
 
 // ---------------------------------------------------------------------------
 // Fungsi murni (paritas Python)
@@ -311,6 +312,7 @@ export class XmfRecognizer extends SignRecognizer {
       this.labels = meta.classes.map((g) => String(g).toUpperCase());
       this.session = { run: (feeds) => this._runXmf(feeds) };   // adaptor: dipanggil classifySequence induk
       this.engine = "xmf";
+      this._applyXmfGates();
       this.modelStatus = { ready: true, engine: "onnx-xmf", modelUrl: this.xmf.url, labelsCount: this.labels.length,
         error: null, metrics: meta.metrics || null };
       console.info(`[XMF] model fusion siap: ${this.xmf.url} (${this.labels.length} kelas)`);
@@ -321,8 +323,47 @@ export class XmfRecognizer extends SignRecognizer {
     }
   }
 
+  /** Ambang khusus XMF (lihat APP_CONFIG.xmf). Hanya dipakai bila model fusion termuat. */
+  _applyXmfGates() {
+    const g = APP_CONFIG.xmf || {};
+    this.allowStaticHold = g.allowStaticHold ?? false;
+    this.minActiveDurationMs = g.minActiveDurationMs ?? 450;
+    this.minConfidence = this.autoSpeakConfidenceThreshold = g.autoSpeakConfidence ?? 0.70;
+    this.autoSpeakMarginThreshold = g.autoSpeakMargin ?? 0.25;
+    this.requirePoseAgreement = g.requirePoseAgreement ?? true;
+    this.imageVetoConfidence = g.imageVetoConfidence ?? 0.60;
+    this.alphabetCooldownMs = g.alphabetCooldownMs ?? 1500;
+    this.lastAlphabetAt = -Infinity;
+  }
+
+  /** Dipanggil app saat huruf baru keluar, supaya gerakan kecil antar-huruf tidak dibaca sebagai kata. */
+  noteAlphabetEmitted(t = performance.now()) { this.lastAlphabetAt = t; }
+
+  /**
+   * Penolakan tambahan untuk hasil fusion. Dipanggil classifySequence induk sebelum memutuskan.
+   * Mengembalikan alasan (string) bila ditolak, null bila lolos.
+   */
+  extraRejection(best, rawSequence) {
+    if (this.engine !== "xmf" || !this.lastFusion) return null;
+    const now = performance.now();
+    if (now - this.lastAlphabetAt < this.alphabetCooldownMs && (rawSequence?.length || 0) < 30) {
+      return "alphabet_cooldown";
+    }
+    const per = Object.fromEntries((this.lastFusion.perModality || []).map((m) => [m.modality, m]));
+    const label = String(best.gloss).toUpperCase();
+    const vid = per.video, img = per.image;
+    if (this.requirePoseAgreement && vid && String(vid.label).toUpperCase() !== label) {
+      return "modality_disagree_video";
+    }
+    if (img && String(img.label).toUpperCase() !== label && img.confidence >= this.imageVetoConfidence) {
+      return "modality_disagree_image";
+    }
+    return null;
+  }
+
   async classifySequence(rawSequence, overrideGloss = null) {
     this._pendingSeq = rawSequence;
+    this.lastFusion = null;
     return super.classifySequence(rawSequence, overrideGloss);
   }
 
@@ -374,7 +415,7 @@ export class XmfRecognizer extends SignRecognizer {
 // ALFABET: crop tangan + landmark tangan dari frame yang sama -> XMF alfabet
 // ---------------------------------------------------------------------------
 export class XmfAlphabet {
-  constructor({ frameStore, baseUrl = "./model", onPrediction = () => {}, minConfidence = 0.55 } = {}) {
+  constructor({ frameStore, baseUrl = "./model", onPrediction = () => {}, minConfidence = APP_CONFIG.xmf?.alphabetMinConfidence ?? 0.60 } = {}) {
     this.frameStore = frameStore;
     this.model = new XmfModel("alphabet", { baseUrl });
     this.onPrediction = onPrediction;
