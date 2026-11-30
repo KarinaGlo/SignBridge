@@ -41,7 +41,8 @@ export const APP_CONFIG = {
   spelling: {
     wordPauseMs: 2200,               // kata selesai bila tidak ada huruf baru selama ini (tangan tetap naik)
     handDownCommitMs: 700,           // kata selesai bila tangan turun/hilang selama ini
-    speakEachLetter: false           // true = perilaku lama ("Huruf J", "Huruf O", ...)
+    speakEachLetter: false,          // true = perilaku lama ("Huruf J", "Huruf O", ...)
+    maxLetterMotion: 0.012           // huruf hanya dibaca saat tangan diam (energi gerak < nilai ini)
   },
 
   // Gerbang keputusan khusus model XMF (gloss). Model fusion selalu memberi softmax yang
@@ -54,7 +55,7 @@ export const APP_CONFIG = {
     requirePoseAgreement: true,      // Prediksi cabang pose (video) harus sama dengan hasil fusion
     imageVetoConfidence: 0.60,       // Cabang citra boleh membatalkan bila yakin >= ini DAN beda label
     alphabetCooldownMs: 1500,        // Setelah huruf keluar, abaikan segmen kata pendek selama ini
-    alphabetMinConfidence: 0.60      // Ambang suara voting huruf
+    alphabetMinConfidence: 0.70      // Ambang suara voting huruf
   }
 };
 

@@ -55,3 +55,14 @@ test("tombol & hapus", () => {
   assert.equal(b.commit("manual"), "");
   assert.deepEqual(commits, [["BU", "manual"]]);
 });
+
+test("huruf liar saat tangan turun tidak menunda setoran kata", () => {
+  const { b, commits } = mk();
+  b.push("J", 0); b.push("O", 800);
+  b.tick(1000, false);            // tangan mulai turun
+  b.push("K", 1200);              // huruf liar dari tangan yang sedang turun
+  b.tick(1500, false);
+  assert.equal(commits.length, 0);
+  b.tick(1750, false);            // 0,75 dtk sejak tangan hilang
+  assert.equal(commits.length, 1);
+});

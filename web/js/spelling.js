@@ -37,7 +37,7 @@ export class SpellingBuffer {
   push(letter, now) {
     this.letters.push(String(letter).toUpperCase());
     this.lastLetterAt = now;
-    this.handGoneSince = null;
+    // handGoneSince TIDAK direset di sini: huruf liar saat tangan turun tidak boleh menunda setoran kata
     this.onChange(this.word);
   }
 

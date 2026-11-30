@@ -17,7 +17,7 @@ import {
 import { buildNaturalSentence, glossToSentenceLocal, sentenceToConceptGlosses } from "./sentence.js";
 import { speakText, unlockSpeechAudio, SpeechListener } from "./speech.js";
 import { VisionManager, drawSkeleton86, generateReferenceSignKeypoints } from "./vision.js";
-import { SignRecognizer, SIGN_STATE, isInSigningSpace, checkCameraFraming } from "./recognizer.js";
+import { SignRecognizer, SIGN_STATE, isInSigningSpace, checkCameraFraming, computeHandMotionEnergy } from "./recognizer.js";
 import { FingerspellRecognizer } from "./fingerspell.js";
 import { XmfFrameStore, XmfRecognizer, XmfAlphabet, XmfConceptQuery } from "./xmf.js";
 import { RoomManager } from "./room.js";
@@ -428,7 +428,14 @@ class SignBridgeApp {
           // Kata ejaan selesai bila tangan turun / jeda tanpa huruf baru
           this.spelling.tick(now, Boolean(hasVisibleHand && inSpace));
           const activeHand = rightHand21 || leftHand21;
+          // Gerak tangan antar-frame: huruf hanya dibaca saat tangan DIAM di ruang isyarat, supaya
+          // posisi transisi (tangan berpindah antar-huruf / sedang turun) tidak jadi huruf liar.
+          const spellEnergy = computeHandMotionEnergy(this._prevSpellKp || null, kp86);
+          this._prevSpellKp = kp86;
+          const handSteady = spellEnergy < (APP_CONFIG.spelling?.maxLetterMotion ?? 0.012);
           const spell = () => {
+            if (!inSpace) return;
+            if (!handSteady) { this.xmfAlphabet?.noteTransition?.(); return; }
             // XMF alfabet (crop tangan + landmark dari frame yang sama); fallback aturan geometri lama
             if (this.xmfAlphabet?.ready) this.xmfAlphabet.push(kp86);
             else this.fingerspeller.pushHandFrame(activeHand);

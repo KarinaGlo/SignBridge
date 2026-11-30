@@ -434,6 +434,16 @@ export class XmfAlphabet {
 
   get ready() { return this.model.ready; }
 
+  /** Tangan sedang berpindah (bukan huruf): hapus suara lama & hitung transisi untuk huruf ganda. */
+  noteTransition() {
+    this.votes.push("?");
+    if (this.votes.length > 5) this.votes.shift();
+    if (this.locked) {
+      this.offLocked = (this.offLocked || 0) + 1;
+      if (this.offLocked >= 3) { this.locked = ""; this.offLocked = 0; }
+    }
+  }
+
   /** Panggil tiap frame dengan kp86 mentah. Mengembalikan huruf saat 4 dari 5 prediksi terakhir konsisten. */
   async push(kp86) {
     if (!this.ready || this.busy || !kp86) return null;
