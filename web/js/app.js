@@ -16,7 +16,7 @@ import {
 } from "./config.js";
 import { buildNaturalSentence, glossToSentenceLocal, sentenceToConceptGlosses } from "./sentence.js";
 import { speakText, unlockSpeechAudio, SpeechListener } from "./speech.js";
-import { VisionManager, drawSkeleton86, generateReferenceSignKeypoints } from "./vision.js";
+import { VisionManager, drawSkeleton86, generateReferenceSignKeypoints, setReferenceSigns, hasRealReference } from "./vision.js";
 import { SignRecognizer, SIGN_STATE, isInSigningSpace, checkCameraFraming, computeHandMotionEnergy } from "./recognizer.js";
 import { FingerspellRecognizer } from "./fingerspell.js";
 import { XmfFrameStore, XmfRecognizer, XmfAlphabet, XmfConceptQuery } from "./xmf.js";
@@ -87,6 +87,14 @@ class SignBridgeApp {
   }
 
   async init() {
+    // Peraga isyarat dari data asli (bila sudah dibangun); tanpa file ini dipakai kerangka ilustrasi lama
+    fetch("./model/reference_signs.json")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        setReferenceSigns(d);
+        if (d) console.info(`[Peraga] data asli: ${Object.keys(d.gloss || {}).length} kata, ${Object.keys(d.alphabet || {}).length} huruf`);
+      })
+      .catch(() => {});
     this.setupDebugInstrumentation();
     this.bindNavigation();
     this.bindLandingPageInteractions();
@@ -1383,9 +1391,10 @@ class SignBridgeApp {
     if (!this.refAnimTimer) this.refAnimTimer = {};
 
     const c = CLASSROOM_CONCEPTS.find((item) => item.bisindo === glossName);
+    const srcTag = hasRealReference(glossName) ? "Peraga Data Asli" : "Peraga Kerangka L3 (ilustrasi)";
     const labelText = c
-      ? `Peraga Kerangka L3: ${c.bisindo} / ${c.fsl} (${c.id_text} — ${c.fil_text})`
-      : `Peraga Kerangka L3: ${glossName}`;
+      ? `${srcTag}: ${c.bisindo} / ${c.fsl} (${c.id_text} — ${c.fil_text})`
+      : `${srcTag}: ${glossName}`;
 
     const labelEl = document.getElementById(`${canvasId}-label`);
     if (labelEl) labelEl.textContent = labelText;

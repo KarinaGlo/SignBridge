@@ -414,8 +414,56 @@ export function buildAnatomicalHand21(wx, wy, isRightHand = true, handshapeCode 
  * Bangkitkan animasi referensi 86 titik yang akurat sesuai Database Fonologi (data/phonology.csv)
  * untuk ke-32 kata BISINDO/FSL maupun ke-26 Abjad Ejaan Jari (A-Z).
  */
+// Peraga dari DATA ASLI (web/model/reference_signs.json, dibuat scripts/xmf_build_references.py):
+// kata = klip WL-BISINDO paling khas (medoid), huruf = foto Kawan Tuli tervalidasi paling khas.
+let REFERENCE_SIGNS = null;
+export function setReferenceSigns(data) {
+  REFERENCE_SIGNS = data && (data.gloss || data.alphabet) ? data : null;
+}
+export function hasRealReference(name) {
+  const key = String(name || "").toUpperCase();
+  return Boolean(REFERENCE_SIGNS && (REFERENCE_SIGNS.gloss?.[key] || REFERENCE_SIGNS.alphabet?.[key]));
+}
+
+function realGlossFrames(key, numFrames) {
+  const ref = REFERENCE_SIGNS?.gloss?.[key];
+  if (!ref || !ref.frames?.length) return null;
+  const src = ref.frames;
+  const out = new Array(numFrames);
+  for (let t = 0; t < numFrames; t++) {
+    const f = src[Math.round((t / Math.max(1, numFrames - 1)) * (src.length - 1))];
+    out[t] = f.map((p) => [p[0], p[1], 0.0]);
+  }
+  return out;
+}
+
 export function generateReferenceSignKeypoints(targetName = "HALO", numFrames = 64) {
   const key = String(targetName || "HALO").toUpperCase();
+  const real = realGlossFrames(key, numFrames);
+  if (real) return real;
+  const synth = generateSyntheticSignKeypoints(key, numFrames);
+  const aref = REFERENCE_SIGNS?.alphabet?.[key];
+  if (aref && aref.hand?.length === 21) {
+    // Bentuk tangan ASLI ditempel ke kerangka badan: pergelangan di posisi tangan kanan sintetis
+    const PALM = 0.085;   // ukuran telapak di kanvas (pergelangan -> pangkal jari tengah)
+    const slot = aref.slot === "left" ? 9 : 30;
+    const other = slot === 9 ? 30 : 9;
+    for (const frame of synth) {
+      const [wx, wy] = frame[30];
+      for (let h = 0; h < 21; h++) {
+        const [hx, hy] = aref.hand[h];
+        frame[slot + h] = [wx + hx * PALM, wy + hy * PALM, 0.0];
+      }
+      if (slot === 9) {   // tangan aktif di slot kiri: tangan lain diturunkan ke posisi istirahat
+        for (let h = 0; h < 21; h++) frame[other + h] = [0, 0, 0];
+      }
+      frame[slot === 9 ? 5 : 6] = frame[slot];
+    }
+  }
+  return synth;
+}
+
+function generateSyntheticSignKeypoints(key, numFrames) {
   const phono = PHONOLOGY_DB[key] || { handshape: 0, location: 3, movement: 2, two_handed: 0 };
   const isAlphabet = key.length === 1 && key >= "A" && key <= "Z";
 
