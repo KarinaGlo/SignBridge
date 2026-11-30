@@ -74,7 +74,81 @@ python -m signbridge.xmf.train --config configs/xmf_gloss.yaml --protocol sd \
 
 ## 3. Hasil
 
-*(Diisi dari `outputs/xmf/compare/gloss_sd/results.md` dan `gloss_si/results.md` setelah training pada data asli.)*
+Semua angka di bawah berasal dari kondisi **VI (video + citra saja)**, yaitu kondisi nyata pengguna Tuli di depan kamera, karena audio dan teks tidak tersedia saat berisyarat. Training dijalankan di Colab GPU T4. Tabel lengkapnya ada di `outputs/xmf/compare/*/results.md` di Google Drive.
+
+### 3.1 Gloss (32 kata WL-BISINDO), protokol SI: penanda ke-4 tidak pernah dilihat saat training
+
+| Varian | Akurasi | Macro-F1 | ONNX | Latensi |
+|---|---|---|---|---|
+| **Late + citra EfficientNet-B0** (dipakai di web) | **84,7%** | **0,840** | 20,9 MB | 78 ms |
+| Late + audio Conformer | 83,4% | 0,824 | 10,8 MB | 24 ms |
+| Late + video TCN | 83,4% | 0,821 | 8,1 MB | 14 ms |
+| Late + teks BiLSTM | 81,6% | 0,798 | 8,0 MB | 15 ms |
+| Kombinasi late + TCN + EfficientNet-B0 + Conformer | 81,9% | 0,790 | – | – |
+| Late (encoder default) | 80,9% | 0,787 | 8,2 MB | 15 ms |
+| Gated (GMU) | 79,7% | 0,779 | 9,5 MB | 14 ms |
+| Cross-modal attention (model awal) | 79,4% | 0,771 | 9,3 MB | 26 ms |
+
+Varian lain: weighted 77,5%, refusion 76,3%, early 74,4%, BiGRU 80,0%, TextCNN 80,0%, audio ResNet 78,8%, citra ResNet-18 70,3%.
+
+Temuan:
+- **Late fusion** konsisten terbaik untuk gloss.
+- Menggabungkan encoder terbaik dari tiap modalitas **tidak otomatis** menghasilkan model terbaik (81,9% < 84,7%).
+- Data uji hanya 320 sampel, jadi 1 sampel ≈ 0,3%. Selisih di bawah sekitar 3 poin bisa saja kebetulan.
+
+Model final gloss (late + EfficientNet-B0) dilatih dengan 1.460 data latih dan checkpoint terbaik di epoch 38. Paritas ONNX terhadap PyTorch: selisih 0,0006.
+
+### 3.2 Alfabet A–Z: perbandingan fusion (protokol SD, foto Kawan Tuli)
+
+| Fusion | Akurasi | Macro-F1 | ONNX |
+|---|---|---|---|
+| **Refusion** (dipakai di web) | **82,1%** | **0,820** | 9,8 MB |
+| Early | 80,8% | 0,809 | 7,7 MB |
+| Attention | 80,1% | 0,800 | 8,2 MB |
+| Weighted | 79,6% | 0,795 | 7,0 MB |
+| Late | 79,4% | 0,792 | 7,0 MB |
+| Gated | 77,7% | 0,775 | 8,3 MB |
+
+Untuk alfabet urutannya berbeda dengan gloss: refusion unggul. Alfabet adalah pose statis satu foto, sehingga umpan balik fusion antara bentuk tangan (citra) dan landmark lebih berguna daripada keputusan per modalitas.
+
+### 3.3 Alfabet v2: penambahan dataset publik (protokol lintas sumber)
+
+Data alfabet diperluas dengan tiga dataset publik BISINDO dari Mendeley Data (lisensi CC BY 4.0) yang sudah divalidasi bersama Kawan Tuli Soloraya:
+
+| Sumber | Peran | Gambar | Tangan terdeteksi |
+|---|---|---|---|
+| Foto Kawan Tuli (milik tim) | latih / val / uji | 4.466 | 80% |
+| Multimodal BISINDO Corpus (Nur Hayati dkk., 2025) | latih / val | 10.063 (maks. 400/huruf) | 94% |
+| BISINDO Sign Language Recognition (Wiryawan) | latih / val | 935 | 93% |
+| BISINDO DATASET (Arya Raden) | **uji saja** | 8.040 | 75% (kamera fisheye) |
+
+Pencegahan kebocoran data:
+- Frame video yang berurutan (blok 150 frame) dan semua turunan augmentasi Roboflow (`*_jpg.rf.<hash>`) dari gambar yang sama ditempatkan dalam satu grup split.
+- BISINDO DATASET seluruhnya dijadikan data uji, karena berisi orang dan kamera yang tidak pernah dilihat model.
+
+Sebelum dan sesudah, pada **data uji yang sama** (8.837 foto: grup uji Kawan Tuli + BISINDO DATASET), fusion refusion:
+
+| Run | Data latih | Akurasi | Macro-F1 |
+|---|---|---|---|
+| A: Kawan Tuli saja | 3.270 | 44,9% | 0,455 |
+| **B: + MBC + Wiryawan** | 11.719 | **57,0%** | **0,582** |
+
+Data tambahan menaikkan akurasi lintas sumber sebesar **+12,1 poin**. Angka 57% menunjukkan generalisasi ke kamera yang sangat berbeda (fisheye 180°) masih menjadi keterbatasan, dan ini perlu dilaporkan.
+
+**Model final alfabet (dipakai di web)** dilatih dengan semua sumber (21.681 data latih, 1.823 data val):
+- checkpoint terbaik di epoch 34
+- akurasi val **90,0%**, Macro-F1 0,892, top-5 98,1%
+- paritas ONNX 1,0e-5
+
+Bobot fusion rata-rata saat hanya kamera yang aktif: **citra 64%**, pose/landmark 36%, audio 0%, teks 0%. Ini menunjukkan model menyesuaikan diri dengan modalitas yang tersedia.
+
+### 3.4 Sitasi dataset
+
+- Nur Hayati, L., Handayani, A. N., Irianto, W. S. G., Asmara, R. A., & Indra, D. (2025). *A Multimodal BISINDO Corpus: Annotated Images and Videos for Indonesian Sign Language Hand Gesture Recognition* (V2). Mendeley Data. https://doi.org/10.17632/235c78xbmk.2
+- *BISINDO DATASET*. Mendeley Data. https://data.mendeley.com/datasets/4xnkvr88tk/1
+- *BISINDO Sign Language Recognition*. Mendeley Data. https://data.mendeley.com/datasets/xh6bmx73n6/1
+
+Lengkapi nama penulis dan tahun dua dataset terakhir dari halaman Mendeley masing-masing (bagian *Cite this dataset*).
 
 ## 4. Catatan istilah yang perlu dikonfirmasi ke Dosen
 
