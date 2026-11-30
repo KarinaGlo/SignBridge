@@ -452,8 +452,15 @@ export class XmfAlphabet {
       }
       const pose = Float32Array.from(normalizeHandsStatic(kp).flat());
       const r = await this.model.run({ pose, frames });
-      this.votes.push(r.top.confidence >= this.minConfidence ? r.top.label : "?");
+      const vote = r.top.confidence >= this.minConfidence ? r.top.label : "?";
+      this.votes.push(vote);
       if (this.votes.length > 5) this.votes.shift();
+      // Huruf ganda (mis. "ANNA"): setelah huruf keluar, jeda/transisi singkat tangan (>= 3 frame bukan huruf
+      // yang terkunci) membuka kunci sehingga huruf yang sama boleh keluar lagi.
+      if (this.locked) {
+        this.offLocked = vote === this.locked ? 0 : (this.offLocked || 0) + 1;
+        if (this.offLocked >= 3) { this.locked = ""; this.offLocked = 0; }
+      }
       const best = r.top.label;
       const agree = this.votes.filter((v) => v === best).length;
       if (agree >= 4 && best !== this.locked && now - this.lastEmit > 1000) {

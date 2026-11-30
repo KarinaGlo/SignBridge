@@ -21,6 +21,7 @@ import { SignRecognizer, SIGN_STATE, isInSigningSpace, checkCameraFraming } from
 import { FingerspellRecognizer } from "./fingerspell.js";
 import { XmfFrameStore, XmfRecognizer, XmfAlphabet, XmfConceptQuery } from "./xmf.js";
 import { RoomManager } from "./room.js";
+import { SpellingBuffer } from "./spelling.js";
 import { MultimodalCapture, MultimodalRecorder } from "./recorder.js";
 
 class SignBridgeApp {
@@ -31,7 +32,14 @@ class SignBridgeApp {
     this.recognitionMode = "hybrid"; // "hybrid" | "video" | "fingerspell"
     this.autoSpeak = true;
     this.accumulatedGlosses = [];
-    this.spelledLetters = [];
+    // Ejaan jari: huruf dikumpulkan jadi SATU kata, baru disuarakan saat kata selesai
+    const sp = APP_CONFIG.spelling || {};
+    this.spelling = new SpellingBuffer({
+      wordPauseMs: sp.wordPauseMs ?? 2200,
+      handDownCommitMs: sp.handDownCommitMs ?? 700,
+      onChange: () => this.renderSpelledWord(),
+      onCommit: (word, reason) => this.commitSpelledWord(word, reason)
+    });
     this.currentSentence = "";
     this.practiceTarget = "SAYA";
     this.practiceStreak = 0;
@@ -417,6 +425,8 @@ class SignBridgeApp {
 
         // Evaluasi Pengenalan Isyarat & Ejaan Jari (HANYA AKTIF di luar panel perekam dataset)
         if (this.currentAppTab !== "panel-recorder") {
+          // Kata ejaan selesai bila tangan turun / jeda tanpa huruf baru
+          this.spelling.tick(now, Boolean(hasVisibleHand && inSpace));
           const activeHand = rightHand21 || leftHand21;
           const spell = () => {
             // XMF alfabet (crop tangan + landmark dari frame yang sama); fallback aturan geometri lama
@@ -483,7 +493,7 @@ class SignBridgeApp {
     if (clearBtn) {
       clearBtn.addEventListener("click", () => {
         this.accumulatedGlosses = [];
-        this.spelledLetters = [];
+        this.spelling.clear();
         this.currentSentence = "";
         this.renderGlossSequence();
         this.renderSpelledWord();
@@ -522,22 +532,14 @@ class SignBridgeApp {
     if (commitSpelledBtn) {
       commitSpelledBtn.addEventListener("click", () => {
         unlockSpeechAudio();
-        if (this.spelledLetters.length === 0) return;
-        const word = this.spelledLetters.join("");
-        this.spelledLetters = [];
-        this.renderSpelledWord();
-        this.appendGloss(word, 0.95);
-        if (this.autoSpeak) {
-          this.speakCurrentSentence(word);
-        }
+        this.spelling.commit("manual");
       });
     }
 
     const backSpelledBtn = document.getElementById("btn-back-spelled");
     if (backSpelledBtn) {
       backSpelledBtn.addEventListener("click", () => {
-        this.spelledLetters.pop();
-        this.renderSpelledWord();
+        this.spelling.backspace();
       });
     }
 
@@ -697,7 +699,22 @@ class SignBridgeApp {
   renderSpelledWord() {
     const el = document.getElementById("spelled-word-output");
     if (!el) return;
-    el.textContent = this.spelledLetters.length > 0 ? this.spelledLetters.join("") : "-";
+    const word = this.spelling ? this.spelling.word : "";
+    el.textContent = word ? `${word}_` : "-";
+    el.title = word ? "Sedang mengeja… turunkan tangan atau diam sebentar untuk menyelesaikan kata" : "";
+  }
+
+  /** Kata hasil ejaan jari selesai -> masuk deret gloss & disuarakan SEKALI sebagai kata utuh. */
+  async commitSpelledWord(word, reason = "manual") {
+    if (!word) return;
+    await this.appendGloss(word, 0.95);
+    if (this.vision) this.vision.setHudText(`EJAAN: ${word}`);
+    if (this.autoSpeak) {
+      const lang = this.bridgeDirection === "ID-PH" ? "id-ID" : "fil-PH";
+      // kata 1 huruf tetap dibaca sebagai huruf ("Huruf A"), selebihnya dibaca sebagai kata
+      speakText(word.length === 1 ? `Huruf ${word}` : word.toLowerCase(), lang);
+      this.lastSpokenAt = performance.now();
+    }
   }
 
   speakCurrentSentence(overrideText = "") {
@@ -783,8 +800,8 @@ class SignBridgeApp {
     if (!pred || !pred.letter) return;
     const letter = String(pred.letter).toUpperCase();
     this.recognizer?.noteAlphabetEmitted?.();
-    this.spelledLetters.push(letter);
-    this.renderSpelledWord();
+    const inPractice = this.currentAppTab === "panel-practice";
+    if (!inPractice) this.spelling.push(letter, performance.now());
 
     const top3El = document.getElementById("top3-predictions");
     if (top3El && Array.isArray(pred.top3)) {
@@ -796,7 +813,10 @@ class SignBridgeApp {
         .join("");
     }
 
-    if (this.autoSpeak) {
+    // Huruf TIDAK lagi diucapkan satu per satu di mode komunikasi; cukup tampil di layar.
+    // Di Mode Latihan, umpan balik per huruf tetap disuarakan.
+    if (this.vision) this.vision.setHudText(`EJAAN: ${this.spelling.word}_`);
+    if (this.autoSpeak && (inPractice || APP_CONFIG.spelling?.speakEachLetter)) {
       const lang = this.bridgeDirection === "ID-PH" ? "id-ID" : "fil-PH";
       speakText(`Huruf ${letter}`, lang);
     }
@@ -860,6 +880,7 @@ class SignBridgeApp {
         return;
       }
 
+      if (this.spelling.pending) await this.spelling.commit("sign_accepted");
       const concept = CLASSROOM_CONCEPTS.find((c) => c.bisindo === pred.gloss);
       await this.appendGloss(pred.gloss, pred.confidence || 0.90);
 

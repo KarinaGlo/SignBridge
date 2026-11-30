@@ -37,6 +37,13 @@ export const APP_CONFIG = {
   marginThreshold: 0.08,            // Selisih probabilitas moderat
   speechCooldownMs: 1200,           // Jeda minimum antar ucapan TTS otomatis (1.2 detik)
 
+  // Ejaan jari: huruf dikumpulkan menjadi satu kata dan baru disuarakan saat kata selesai
+  spelling: {
+    wordPauseMs: 2200,               // kata selesai bila tidak ada huruf baru selama ini (tangan tetap naik)
+    handDownCommitMs: 700,           // kata selesai bila tangan turun/hilang selama ini
+    speakEachLetter: false           // true = perilaku lama ("Huruf J", "Huruf O", ...)
+  },
+
   // Gerbang keputusan khusus model XMF (gloss). Model fusion selalu memberi softmax yang
   // "yakin" walau input bukan isyarat, jadi ambangnya harus lebih ketat dari M0.
   xmf: {
