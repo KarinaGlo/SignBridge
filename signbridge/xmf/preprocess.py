@@ -252,7 +252,8 @@ def process_alphabet(row: Dict, out_dir: Path, bank_path: Optional[str]) -> Dict
         "group": row["group"], "npz_path": str(npz.relative_to(ROOT)), "has_video": int(bool(hands)),
         "has_image": 1, "has_audio": int(has_audio), "has_text": 1,
         "image_source": "hand_crop" if hands else "center_crop",
-        "split_sd": split, "split_si": split, "split_final": row["split_final"], "split": split,
+        "split_sd": split, "split_si": row.get("split_xsrc") or split, "split_final": row["split_final"],
+        "split": split,
     }
 
 
@@ -291,7 +292,8 @@ def _recover_from_npz(task: str, row: Dict, out_dir: Path) -> Optional[Dict]:
     return {"sample_id": sid, "task": "alphabet", "label": int(row["label"]), "class_name": row["letter"],
             "signer": "", "group": row["group"], "npz_path": rel, "has_video": int(mask[0]), "has_image": 1,
             "has_audio": int(mask[2]), "has_text": 1, "image_source": "hand_crop" if mask[0] else "center_crop",
-            "split_sd": row["split"], "split_si": row["split"], "split_final": row["split_final"], "split": row["split"]}
+            "split_sd": row["split"], "split_si": row.get("split_xsrc") or row["split"],
+            "split_final": row["split_final"], "split": row["split"]}
 
 
 def run(task: str, manifest: Path, out_root: Path, bank: Optional[Path], workers: int,

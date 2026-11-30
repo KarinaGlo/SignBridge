@@ -119,8 +119,11 @@ def evaluate_subset(model, loader, dev, subset: str, num_classes: int) -> Dict:
 def make_loaders(cfg: Dict, task: str, protocol: str):
     proc = ROOT / cfg["processed_csv"]
     bank = ROOT / cfg["audio_bank"] if cfg.get("audio_bank") else None
-    tr = XMFDataset(task, proc, "train", protocol, bank, train=True, cache=cfg.get("cache", False))
-    va = XMFDataset(task, proc, "val", protocol, bank, train=False, cache=cfg.get("cache", False))
+    src = cfg.get("train_sources")       # batasi sumber untuk train/val; test tidak pernah difilter
+    if isinstance(src, str):
+        src = [x.strip() for x in src.split(",") if x.strip()]
+    tr = XMFDataset(task, proc, "train", protocol, bank, train=True, cache=cfg.get("cache", False), sources=src)
+    va = XMFDataset(task, proc, "val", protocol, bank, train=False, cache=cfg.get("cache", False), sources=src)
     te = XMFDataset(task, proc, "test", protocol, bank, train=False) if protocol != "final" else None
     if len(tr) == 0 or len(va) == 0:
         raise SystemExit(f"Split kosong (train={len(tr)}, val={len(va)}). Jalankan ingest & preprocess dulu.")

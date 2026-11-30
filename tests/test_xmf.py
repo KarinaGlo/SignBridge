@@ -176,3 +176,55 @@ def test_set_overrides_and_variant_tag(tmp_path):
                       sets=["model.fusion=gated", "model.encoders.audio=conformer", "training.max_epochs=3"])
     assert cfg["model"]["fusion"] == "gated" and cfg["training"]["max_epochs"] == 3
     assert variant_tag(cfg["model"]) == "gated-audio_conformer"
+
+
+def test_external_alphabet_sources_split_without_leak(tmp_path: Path):
+    from signbridge.xmf.ingest import ingest_alphabet_external, parse_external_name
+
+    assert parse_external_name("frame_1151_jpg.rf.4726e5161e1cdc459c0e3d50d1ba34f2") == ("frame_1151", "", 1151)
+    assert parse_external_name("E_0102_AR") == ("E_0102_AR", "AR", 102)
+    assert parse_external_name("frame_2023-2-_jpg.rf.165374ab64141054f6046022302e1578")[0] == "frame_2023-2-"
+
+    ext = tmp_path / "alphabet_ext"
+    mbc = ext / "A Multimodal BISINDO Corpus Annotated Images and V"
+    for sp, rng in (("Train", range(0, 900, 3)), ("Test", range(5000, 5300, 10))):
+        for L in "AB":
+            d = mbc / sp / L
+            d.mkdir(parents=True)
+            for n in rng:
+                (d / f"frame_{n:04d}.jpg").write_bytes(b"x")
+                (d / f"frame_{n:04d}_jpg.rf.{n:032x}.jpg").write_bytes(b"x")   # turunan Roboflow
+    (mbc / "Video").mkdir()
+    (mbc / "Video" / "A.mp4").write_bytes(b"x")
+    ar = ext / "BISINDO DATASET" / "Mendeley BISINDO"
+    for L in "AB":
+        (ar / L).mkdir(parents=True)
+        for n in range(1, 161):
+            (ar / L / f"{L}_{n:04d}.jpg").write_bytes(b"x")
+            (ar / L / f"{L}_{n + 160:04d}_AR.jpg").write_bytes(b"x")
+
+    out = ingest_alphabet_external(ext, max_per_letter=120)
+    rows = out["rows"]
+    srcs = out["report"]["sources"]
+    assert set(srcs) == {"a_multimodal_bisindo_corpus_annotated_images_and_v", "bisindo_dataset"}
+    assert all(s["images_kept"] <= 2 * 120 for s in srcs.values())
+    # satu kunci dasar (asli + turunan Roboflow) hanya diambil sekali
+    bases = [(r["letter"], r["sample_id"].split("__")[-1].split("_jpg.rf.")[0]) for r in rows if "multimodal" in r["source"]]
+    assert len(bases) == len(set(bases))
+    # tidak ada grup yang muncul di dua split
+    by_group: dict = {}
+    for r in rows:
+        by_group.setdefault(r["group"], set()).add(r["split"])
+    assert all(len(s) == 1 for s in by_group.values())
+    # split resmi Test dihormati; lintas sumber: BISINDO DATASET seluruhnya test, sumber lain tidak pernah test
+    assert all(r["split"] == "test" for r in rows if "frame_5" in r["image_path"])
+    assert all(r["split_xsrc"] == "test" for r in rows if r["source"] == "bisindo_dataset")
+    assert all(r["split_xsrc"] != "test" for r in rows if r["source"] != "bisindo_dataset")
+    assert {r["letter"] for r in rows} == {"A", "B"} and all(r["label"] in (0, 1) for r in rows)
+
+
+def test_row_source():
+    from signbridge.xmf.data import row_source
+
+    assert row_source({"sample_id": "A/A_Polos Terang_Samsung_A55"}) == "kawantuli"
+    assert row_source({"sample_id": "B/bisindo_dataset__B_0016"}) == "bisindo_dataset"

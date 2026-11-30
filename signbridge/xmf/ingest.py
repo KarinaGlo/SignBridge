@@ -7,6 +7,7 @@ Struktur sumber (salinan folder Google Drive "WL-BISINDO"):
                                                                   (16 frame DARI KLIP YANG SAMA)
     <drive_root>/alfabet/<A..Z>/<huruf>_<latar>_<merek>_<tipe>.jpg (foto huruf, tervalidasi Kawan Tuli)
     [opsional] data/raw/audio/<KONSEP>/*.wav                       (rekaman suara relawan)
+    [opsional] data/raw/alphabet_ext/<sumber>/**/<A..Z>/*.jpg      (dataset alfabet publik, mis. Mendeley)
 
 Keluaran (data/xmf/ingest/):
     gloss_manifest.csv     1 baris = 1 klip; kolom video_path + daftar 16 path citra (berpasangan)
@@ -26,9 +27,10 @@ import argparse
 import csv
 import hashlib
 import json
+import re
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from signbridge.xmf.config import GLOSSES, LETTERS, parse_alphabet_name, parse_wlb_name
 
@@ -42,7 +44,9 @@ GLOSS_COLUMNS = [
     "video_path", "citra_paths", "n_citra", "image_source",
     "split_sd", "split_si", "split_final",
 ]
-ALPHA_COLUMNS = ["sample_id", "task", "label", "letter", "group", "image_path", "split", "split_final"]
+ALPHA_COLUMNS = ["sample_id", "task", "label", "letter", "source", "group", "image_path",
+                 "split", "split_xsrc", "split_final"]
+DEFAULT_XSRC_TEST = "bisindo_dataset"     # Mendeley "BISINDO DATASET" (Arya Raden): orang & kamera berbeda
 
 
 def find_subdir(root: Path, name: str) -> Path:
@@ -191,10 +195,11 @@ def ingest_alphabet(drive_root: Path) -> Dict:
         b = _group_bucket(group)
         rows.append({
             "sample_id": f"{letter}/{p.stem}", "task": "alphabet", "label": LETTERS.index(letter),
-            "letter": letter, "group": group, "image_path": _rel(p),
+            "letter": letter, "source": "kawantuli", "group": group, "image_path": _rel(p),
             "split": "train" if b < 70 else ("val" if b < 85 else "test"),
             "split_final": "val" if b >= 92 else "train",
         })
+        rows[-1]["split_xsrc"] = rows[-1]["split"]
     return {
         "rows": rows,
         "report": {
@@ -205,6 +210,127 @@ def ingest_alphabet(drive_root: Path) -> Dict:
             "note": "Split berbasis grup perangkat/kontributor agar foto sumber yang sama tidak bocor ke test.",
         },
     }
+
+
+# ---------------------------------------------------------------------------
+# Alfabet eksternal (dataset publik) — adapter generik "<sumber>/**/<HURUF>/*.jpg"
+# ---------------------------------------------------------------------------
+_RF_SUFFIX = re.compile(r"_(jpg|jpeg|png)\.rf\.[0-9a-f]+$", re.I)   # ekspor Roboflow: <asli>_jpg.rf.<hash>
+_TAG = re.compile(r"_([A-Za-z]{2,4})$")                              # mis. E_0102_AR -> pemeragaan "AR"
+
+
+def source_slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "ext"
+
+
+def parse_external_name(stem: str) -> Tuple[str, str, Optional[int]]:
+    """
+    -> (kunci_dasar, tag, nomor). Kunci dasar menyatukan semua turunan Roboflow dari foto/frame yang sama
+    supaya tidak terpecah ke train & test.
+        frame_1151_jpg.rf.4726e5…   -> ("frame_1151", "", 1151)
+        E_0102_AR                   -> ("E_0102_AR", "AR", 102)
+        frame_2023-2-_jpg.rf.1653…  -> ("frame_2023-2-", "", 2023)
+    """
+    base = _RF_SUFFIX.sub("", stem)
+    m = _TAG.search(base)
+    tag = m.group(1).upper() if m and not m.group(1).isdigit() and m.group(1).lower() not in ("jpg", "png") else ""
+    nums = re.findall(r"\d+", base)
+    num = int(nums[0]) if nums else None
+    return base, tag, num
+
+
+def _official_split(parts: List[str]) -> str:
+    low = [x.lower() for x in parts]
+    if "test" in low or "testing" in low:
+        return "test"
+    if "val" in low or "valid" in low or "validation" in low:
+        return "val"
+    if "train" in low or "training" in low:
+        return "train"
+    return ""
+
+
+def ingest_alphabet_external(ext_root: Path, max_per_letter: int = 400, block: int = 0,
+                             xsrc_test: str = DEFAULT_XSRC_TEST) -> Dict:
+    """
+    Tiap subfolder langsung di bawah `ext_root` = satu SUMBER. Label = nama folder huruf terdekat.
+
+    Kebocoran dicegah lewat GRUP: frame video yang berurutan (nomor frame // blok) dan semua turunan Roboflow
+    dari gambar yang sama selalu satu grup, jadi tidak bisa ada di train dan test sekaligus.
+
+    Kolom split:
+      split       : pakai split resmi sumber (folder Train/Test) bila ada; selain itu 80/10/10 per grup.
+      split_xsrc  : protokol LINTAS SUMBER (dipakai `--protocol si` untuk alfabet). Sumber `xsrc_test`
+                    seluruhnya jadi test (orang & kamera yang tidak pernah dilihat), sumber lain train/val.
+      split_final : model deploy; semua dipakai, ~8% grup jadi val untuk early stopping.
+    `max_per_letter` membatasi jumlah per huruf per sumber (diambil merata antar-grup) karena frame video
+    berurutan sangat mirip satu sama lain dan hanya memperlambat preprocessing.
+    """
+    rows: List[Dict] = []
+    report: Dict = {"sources": {}}
+    if not ext_root.exists():
+        return {"rows": rows, "report": report}
+    for src_dir in sorted(d for d in ext_root.iterdir() if d.is_dir() and not d.name.startswith((".", "__"))):
+        src = source_slug(src_dir.name)
+        by_letter: Dict[str, Dict[str, List[Dict]]] = defaultdict(lambda: defaultdict(list))
+        n_seen = 0
+        for p in sorted(src_dir.rglob("*")):
+            if p.suffix.lower() not in IMAGE_EXT or "__MACOSX" in p.parts or p.name.startswith("."):
+                continue
+            rel_parts = list(p.relative_to(src_dir).parts[:-1])
+            letter = next((x.strip().upper() for x in reversed(rel_parts) if x.strip().upper() in LETTERS), "")
+            if not letter:
+                continue
+            n_seen += 1
+            base, tag, num = parse_external_name(p.stem)
+            off = _official_split(rel_parts)
+            # frame video (nama "frame_") -> blok 150 frame (~5 dtk); foto bernomor -> blok 20
+            blk = block or (150 if base.lower().startswith("frame") else 20)
+            gkey = f"{src}:{letter}:{tag}:{off}:" + (str(num // blk) if num is not None else base)
+            by_letter[letter][gkey].append({"path": p, "base": base, "tag": tag, "official": off})
+
+        kept = 0
+        per_split: Counter = Counter()
+        for letter, groups in sorted(by_letter.items()):
+            # ambil merata antar-grup sampai batas per huruf; satu kunci dasar Roboflow cukup diwakili sekali
+            queues = []
+            for gkey in sorted(groups, key=lambda g: _group_bucket(g)):
+                seen_base, uniq = set(), []
+                for it in groups[gkey]:
+                    if it["base"] not in seen_base:
+                        seen_base.add(it["base"])
+                        uniq.append(it)
+                queues.append((gkey, uniq))
+            picked: List[Tuple[str, Dict]] = []
+            i = 0
+            while len(picked) < max_per_letter and any(i < len(q) for _, q in queues):
+                for gkey, q in queues:
+                    if i < len(q) and len(picked) < max_per_letter:
+                        picked.append((gkey, q[i]))
+                i += 1
+            for gkey, it in picked:
+                b = _group_bucket(gkey)
+                if it["official"]:
+                    sp = it["official"]
+                    if sp == "train" and b >= 90:
+                        sp = "val"
+                else:
+                    sp = "train" if b < 80 else ("val" if b < 90 else "test")
+                xs = "test" if src == xsrc_test else ("val" if sp == "test" else sp)
+                rows.append({
+                    "sample_id": f"{letter}/{src}__{it['path'].stem}", "task": "alphabet",
+                    "label": LETTERS.index(letter), "letter": letter, "source": src, "group": gkey,
+                    "image_path": _rel(it["path"]), "split": sp, "split_xsrc": xs,
+                    "split_final": "val" if b >= 92 else "train",
+                })
+                per_split[sp] += 1
+                kept += 1
+        report["sources"][src] = {
+            "folder": str(src_dir), "images_seen": n_seen, "images_kept": kept,
+            "letters": len(by_letter), "groups": sum(len(g) for g in by_letter.values()),
+            "per_split": dict(per_split), "xsrc_role": "test" if src == xsrc_test else "train/val",
+        }
+    return {"rows": rows, "report": report}
 
 
 def _write(path: Path, rows: List[Dict], cols: List[str]) -> None:
@@ -221,6 +347,11 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap.add_argument("--drive-root", type=Path, default=ROOT / "data/raw/wlbisindo_drive")
     ap.add_argument("--out", type=Path, default=ROOT / "data/xmf/ingest")
     ap.add_argument("--test-signer", type=int, default=4, help="penanda yang disimpan untuk uji signer-independent")
+    ap.add_argument("--alphabet-ext", type=Path, default=ROOT / "data/raw/alphabet_ext",
+                    help="folder dataset alfabet eksternal; tiap subfolder = satu sumber")
+    ap.add_argument("--ext-max-per-letter", type=int, default=400)
+    ap.add_argument("--xsrc-test", default=DEFAULT_XSRC_TEST,
+                    help="sumber yang seluruhnya dijadikan test pada protokol lintas sumber (si)")
     args = ap.parse_args(argv)
 
     if not args.drive_root.exists():
@@ -230,6 +361,14 @@ def main(argv: Optional[List[str]] = None) -> None:
         )
     g = ingest_gloss(args.drive_root, args.test_signer)
     a = ingest_alphabet(args.drive_root)
+    ext = ingest_alphabet_external(args.alphabet_ext, args.ext_max_per_letter, xsrc_test=args.xsrc_test)
+    if ext["rows"]:
+        a["rows"] += ext["rows"]
+        a["report"]["external"] = ext["report"]
+        a["report"]["images_found"] = len(a["rows"])
+        a["report"]["per_split"] = dict(Counter(r["split"] for r in a["rows"]))
+        a["report"]["per_split_xsrc"] = dict(Counter(r["split_xsrc"] for r in a["rows"]))
+        a["report"]["per_letter"] = {L: sum(1 for r in a["rows"] if r["letter"] == L) for L in LETTERS}
     _write(args.out / "gloss_manifest.csv", g["rows"], GLOSS_COLUMNS)
     _write(args.out / "alphabet_manifest.csv", a["rows"], ALPHA_COLUMNS)
     report = {"drive_root": str(args.drive_root), "test_signer": args.test_signer,
@@ -243,6 +382,11 @@ def main(argv: Optional[List[str]] = None) -> None:
         print(f"[ingest] PERINGATAN: {len(gr['citra_folder_name_mismatch'])} folder citra bernama tidak sesuai "
               "label resmi -> label diambil dari nama file. Contoh:", gr["citra_folder_name_mismatch"][:3])
     print(f"[ingest] alfabet : {ar['images_found']} foto, {ar['groups']} grup perangkat, split={ar['per_split']}")
+    for src, sr in ar.get("external", {}).get("sources", {}).items():
+        print(f"[ingest]   + {src}: {sr['images_kept']}/{sr['images_seen']} dipakai, {sr['groups']} grup, "
+              f"split={sr['per_split']}, lintas-sumber={sr['xsrc_role']}")
+    if "per_split_xsrc" in ar:
+        print(f"[ingest] alfabet lintas sumber (--protocol si): {ar['per_split_xsrc']}")
     print(f"[ingest] tulis   : {args.out}")
 
 

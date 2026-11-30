@@ -37,8 +37,16 @@ def split_column(task: str, protocol: str) -> str:
     if protocol == "final":
         return "split_final"
     if task == "alphabet":
-        return "split"
+        # si untuk alfabet = protokol LINTAS SUMBER (dataset/orang/kamera yang tidak dilihat saat training)
+        return "split_si" if protocol == "si" else "split"
     return {"sd": "split_sd", "si": "split_si"}[protocol]
+
+
+def row_source(row: Dict) -> str:
+    """Sumber data alfabet dari sample_id: '<HURUF>/<sumber>__<nama>' (eksternal) atau foto Kawan Tuli."""
+    sid = row.get("sample_id", "")
+    tail = sid.split("/", 1)[-1]
+    return tail.split("__", 1)[0] if "__" in tail else "kawantuli"
 
 
 def read_rows(csv_path: Path, split_col: str, split: str) -> List[Dict]:
@@ -83,10 +91,14 @@ def _typo(text: str, rng: random.Random) -> str:
 
 class XMFDataset(Dataset):
     def __init__(self, task: str, processed_csv: Path, split: str, protocol: str = "sd",
-                 bank_path: Optional[Path] = None, train: bool = False, cache: bool = False):
+                 bank_path: Optional[Path] = None, train: bool = False, cache: bool = False,
+                 sources: Optional[List[str]] = None):
         self.task, self.split, self.train = task, split, train
         self.shapes = SHAPES[task]
         self.rows = read_rows(processed_csv, split_column(task, protocol), split)
+        if sources:                     # mis. ["kawantuli"] untuk baseline "sebelum data eksternal"
+            keep = set(sources)
+            self.rows = [r for r in self.rows if row_source(r) in keep]
         self.bank = AudioBank(bank_path)
         self.texts = texts_for(task)
         self.classes = classes_for(task)
