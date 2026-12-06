@@ -4,7 +4,7 @@
  * Menyimpan aset statis (HTML, CSS, JS) dan model ONNX di Cache Storage.
  */
 
-const CACHE_NAME = "signbridge-asean-v13-peraga-asli";
+const CACHE_NAME = "signbridge-asean-v14-live-window";
 const CORE_ASSETS = [
   "./",
   "./index.html",

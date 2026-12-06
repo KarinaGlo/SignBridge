@@ -91,3 +91,6 @@ data/xmf_synth/
 outputs/xmf/_synth*/
 configs/xmf_synth_*.yaml
 web/model/*_backup.*
+scripts/sim/node_modules/
+scripts/sim/*.json
+!scripts/sim/package.json

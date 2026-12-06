@@ -48,15 +48,16 @@ export const APP_CONFIG = {
   // Gerbang keputusan khusus model XMF (gloss). Model fusion selalu memberi softmax yang
   // "yakin" walau input bukan isyarat, jadi ambangnya harus lebih ketat dari M0.
   xmf: {
-    allowStaticHold: false,          // Jalur "isyarat statis" dimatikan: tangan diam = ruang ejaan jari
-    minActiveDurationMs: 450,        // Gerakan < 0,45 dtk (angkat/turun tangan) tidak diklasifikasi
-    autoSpeakConfidence: 0.70,       // Ambang auto-terima kata
-    autoSpeakMargin: 0.25,           // Selisih top-1 vs top-2
-    requirePoseAgreement: true,      // Prediksi cabang pose (video) harus sama dengan hasil fusion
-    imageVetoConfidence: 0.60,       // Cabang citra boleh membatalkan bila yakin >= ini DAN beda label
-    alphabetCooldownMs: 1500,        // Setelah huruf keluar, abaikan segmen kata pendek selama ini
-    alphabetMinConfidence: 0.70      // Ambang suara voting huruf
+    minActiveDurationMs: 400,        // isyarat < 0,4 dtk diabaikan
+    holdEndMs: 900,                  // tahan diam 0,9 dtk (tangan tetap naik) = satu kata selesai
+    handsDownGraceMs: 250,           // tangan turun 0,25 dtk = satu kata selesai
+    maxSignMs: 4000,                 // batas panjang satu kata
+    autoSpeakConfidence: 0.45,       // dikalibrasi dari simulasi alur browser (lihat docs/XMF_LIVE_CALIBRATION.md)
+    autoSpeakMargin: 0.15,
+    candidateConfidence: 0.20,       // di bawah ambang auto: tampil sebagai kandidat yang bisa diketuk
+    alphabetMinConfidence: 0.70      // ambang suara voting huruf
   }
+
 };
 
 /**

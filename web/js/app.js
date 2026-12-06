@@ -459,8 +459,10 @@ class SignBridgeApp {
             // 2. Ejaan jari A-Z jalan selama pengenal kata tidak sedang merekam gerakan.
             //    (Sebelumnya hanya saat IDLE, padahal tangan diam di depan dada memicu jalur
             //    isyarat statis sehingga alfabet tidak pernah sempat jalan.)
+            // Huruf tetap dibaca saat pengenal kata merekam (jendela tangan naik); keputusan kata vs ejaan
+            // diambil saat jendela selesai (lihat handleSignPrediction & XmfRecognizer.noteAlphabetEmitted).
             const st = this.recognizer.state;
-            if (activeHand && st !== SIGN_STATE.RECORDING && st !== SIGN_STATE.CLASSIFYING) spell();
+            if (activeHand && st !== SIGN_STATE.CLASSIFYING) spell();
           }
         }
       }
@@ -774,15 +776,20 @@ class SignBridgeApp {
   }
 
   async simulateSignInput(glossName) {
-    const seq = generateReferenceSignKeypoints(glossName, 40);
+    // Dengan peraga data asli (WL-BISINDO), model SUNGGUHAN dijalankan pada gerakan itu (bukan hasil palsu).
+    // Tanpa data asli, kerangka ilustrasi tidak layak diklasifikasi -> pakai override berlabel jelas.
+    const real = hasRealReference(glossName);
+    const seq = generateReferenceSignKeypoints(glossName, 64);
     const canvasEl = document.getElementById("camera-canvas");
     if (canvasEl) {
       const ctx = canvasEl.getContext("2d");
-      drawSkeleton86(ctx, seq[20], canvasEl.width, canvasEl.height, {
-        hudText: `PERAGA DATABASE 86 TITIK: [${glossName}]`
+      drawSkeleton86(ctx, seq[32], canvasEl.width, canvasEl.height, {
+        hudText: real ? `UJI MODEL PADA DATA ASLI WL-BISINDO: [${glossName}]` : `PERAGA ILUSTRASI (tanpa model): [${glossName}]`
       });
     }
-    await this.recognizer.classifySequence(seq, glossName);
+    // Titik (0,0) di peraga = tidak terdeteksi; untuk model harus NaN (sama seperti keluaran MediaPipe live)
+    const forModel = seq.map((f) => f.map((p) => (p[0] === 0 && p[1] === 0 ? [NaN, NaN, NaN] : p)));
+    await this.recognizer.classifySequence(forModel, real ? null : glossName);
   }
 
   simulateAlphabetInput(letter) {
@@ -884,6 +891,10 @@ class SignBridgeApp {
       });
     }
 
+    // Mode Hibrid: ada huruf ejaan terbaca di jendela ini dan kata tidak meyakinkan -> pengguna sedang mengeja
+    if (pred && pred.canAutoSpeak && Number(pred.lettersInWindow || 0) >= 1 && (pred.confidence || 0) < 0.75) {
+      return;
+    }
     if (pred && pred.canAutoSpeak && pred.gloss) {
       const now = performance.now();
       const lastGloss = this.accumulatedGlosses[this.accumulatedGlosses.length - 1];
@@ -895,6 +906,9 @@ class SignBridgeApp {
         return;
       }
 
+      // Huruf liar yang terbaca saat tangan menahan pose di tengah isyarat kata: buang dari ejaan
+      const stray = Number(pred.lettersInWindow || 0);
+      if (stray > 0) for (let k = 0; k < stray; k++) this.spelling.backspace();
       if (this.spelling.pending) await this.spelling.commit("sign_accepted");
       const concept = CLASSROOM_CONCEPTS.find((c) => c.bisindo === pred.gloss);
       await this.appendGloss(pred.gloss, pred.confidence || 0.90);

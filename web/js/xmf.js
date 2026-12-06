@@ -14,7 +14,7 @@
  *   - XmfConceptQuery    : arah Dengar -> Tuli: ucapan (mikrofon) / ketikan -> konsep (ruang konsep yang sama)
  */
 
-import { SignRecognizer } from "./recognizer.js";
+import { SignRecognizer, SIGN_STATE, isInSigningSpace, hasDetectedHands, computeHandMotionEnergy } from "./recognizer.js";
 import { APP_CONFIG } from "./config.js";
 
 // ---------------------------------------------------------------------------
@@ -326,39 +326,80 @@ export class XmfRecognizer extends SignRecognizer {
   /** Ambang khusus XMF (lihat APP_CONFIG.xmf). Hanya dipakai bila model fusion termuat. */
   _applyXmfGates() {
     const g = APP_CONFIG.xmf || {};
-    this.allowStaticHold = g.allowStaticHold ?? false;
-    this.minActiveDurationMs = g.minActiveDurationMs ?? 450;
-    this.minConfidence = this.autoSpeakConfidenceThreshold = g.autoSpeakConfidence ?? 0.70;
-    this.autoSpeakMarginThreshold = g.autoSpeakMargin ?? 0.25;
-    this.requirePoseAgreement = g.requirePoseAgreement ?? true;
-    this.imageVetoConfidence = g.imageVetoConfidence ?? 0.60;
-    this.alphabetCooldownMs = g.alphabetCooldownMs ?? 1500;
-    this.lastAlphabetAt = -Infinity;
+    this.allowStaticHold = false;
+    this.minActiveDurationMs = g.minActiveDurationMs ?? 400;
+    this.minConfidence = this.autoSpeakConfidenceThreshold = g.autoSpeakConfidence ?? 0.45;
+    this.autoSpeakMarginThreshold = g.autoSpeakMargin ?? 0.15;
+    this.candidateConfidenceThreshold = g.candidateConfidence ?? 0.20;
+    this.windowHoldEndMs = g.holdEndMs ?? 900;          // tahan diam selama ini = isyarat selesai (tangan tetap naik)
+    this.windowOutGraceMs = g.handsDownGraceMs ?? 250;  // tangan keluar ruang isyarat selama ini = isyarat selesai
+    this.windowMaxMs = g.maxSignMs ?? 4000;
+    this.lettersInWindow = 0;
+    this.win = null;
   }
 
-  /** Dipanggil app saat huruf baru keluar, supaya gerakan kecil antar-huruf tidak dibaca sebagai kata. */
-  noteAlphabetEmitted(t = performance.now()) { this.lastAlphabetAt = t; }
+  /** Dipanggil app saat huruf ejaan keluar; dua huruf atau lebih di satu jendela = sedang mengeja, bukan kata. */
+  noteAlphabetEmitted() { if (this.win) this.lettersInWindow += 1; }
+
+  /** Tidak ada penolakan tambahan: keputusan sepenuhnya dari probabilitas & selisih (dikalibrasi lewat simulasi). */
+  extraRejection() { return null; }
 
   /**
-   * Penolakan tambahan untuk hasil fusion. Dipanggil classifySequence induk sebelum memutuskan.
-   * Mengembalikan alasan (string) bila ditolak, null bila lolos.
+   * Segmentasi "jendela tangan": rekam dari tangan masuk ruang isyarat + mulai bergerak sampai tangan turun
+   * (atau tahan diam 0,9 dtk / maks 4 dtk). Sama dengan klip WL-BISINDO yang dipakai training: satu kata per klip,
+   * termasuk jeda tahan di tengah isyarat. Jalur lama (potong tiap jeda 0,25 dtk, maks 2,2 dtk) memotong kata.
    */
-  extraRejection(best, rawSequence) {
-    if (this.engine !== "xmf" || !this.lastFusion) return null;
-    const now = performance.now();
-    if (now - this.lastAlphabetAt < this.alphabetCooldownMs && (rawSequence?.length || 0) < 30) {
-      return "alphabet_cooldown";
+  async pushFrame(kp86, { hasVisibleHand = true, timestamp = null } = {}) {
+    if (this.engine !== "xmf") return super.pushFrame(kp86, { hasVisibleHand, timestamp });
+    const now = typeof timestamp === "number" ? timestamp : performance.now();
+    const inSpace = hasVisibleHand && hasDetectedHands(kp86) && isInSigningSpace(kp86);
+    const energy = inSpace ? computeHandMotionEnergy(this.prevFrame, kp86) : 0;
+    this.prevFrame = inSpace ? kp86 : null;
+    this.preRoll = (this.preRoll || []).concat([kp86]).slice(-6);
+    if (this.state === SIGN_STATE.CLASSIFYING) return null;
+
+    if (!this.win) {
+      if (inSpace && energy >= APP_CONFIG.motionStartThreshold && !this.waitForRest) {
+        this.win = { frames: this.preRoll.slice(), start: now, lastMove: now, outSince: null, moved: 0 };
+        this.lettersInWindow = 0;
+        this.setState(SIGN_STATE.RECORDING, { frames: this.win.frames.length, energy });
+      }
+      if (!inSpace) this.waitForRest = false;
+      return null;
     }
-    const per = Object.fromEntries((this.lastFusion.perModality || []).map((m) => [m.modality, m]));
-    const label = String(best.gloss).toUpperCase();
-    const vid = per.video, img = per.image;
-    if (this.requirePoseAgreement && vid && String(vid.label).toUpperCase() !== label) {
-      return "modality_disagree_video";
+
+    const w = this.win;
+    w.frames.push(kp86);
+    if (inSpace) {
+      w.outSince = null;
+      if (energy >= APP_CONFIG.motionStopThreshold) { w.lastMove = now; w.moved += 1; }
+    } else if (w.outSince === null) {
+      w.outSince = now;
     }
-    if (img && String(img.label).toUpperCase() !== label && img.confidence >= this.imageVetoConfidence) {
-      return "modality_disagree_image";
+    this.setState(SIGN_STATE.RECORDING, { frames: w.frames.length, energy });
+
+    let end = null;
+    if (w.outSince !== null && now - w.outSince >= this.windowOutGraceMs) end = "tangan turun";
+    else if (now - w.lastMove >= this.windowHoldEndMs) end = "tahan diam";
+    else if (now - w.start >= this.windowMaxMs) end = "batas waktu";
+    if (!end) return null;
+
+    this.win = null;
+    this.waitForRest = end !== "tangan turun";       // isyarat berikutnya dimulai oleh gerakan baru
+    const seq = w.frames.filter((f) => hasDetectedHands(f));
+    const durMs = now - w.start;
+    if (this.lettersInWindow >= 2) {
+      this.setState(SIGN_STATE.IDLE, { reason: "ejaan-jari" });
+      return null;
     }
-    return null;
+    if (seq.length < 6 || durMs < this.minActiveDurationMs || w.moved < 4) {
+      this.setState(SIGN_STATE.IDLE, { reason: "gerakan-terlalu-singkat" });
+      return null;
+    }
+    this.lastSegmentEnd = end;
+    this.lastInferAt = now;
+    this._windowLetters = this.lettersInWindow;
+    return await this.classifySequence(seq);
   }
 
   async classifySequence(rawSequence, overrideGloss = null) {
@@ -396,8 +437,18 @@ export class XmfRecognizer extends SignRecognizer {
   async _runXmf(feeds) {
     const pose = feeds.keypoints.data;                               // [1,64,86,3] dari preprocessKeypoints
     const frames = this._pendingSeq ? this._framesFor(this._pendingSeq) : null;
-    const r = await this.xmf.run({ pose, frames, text: this.contextText });
-    this.lastFusion = { weights: r.modalityWeights, perModality: r.modalityTop, mask: r.mask, latencyMs: r.latencyMs };
+    let r = await this.xmf.run({ pose, frames, text: this.contextText });
+    let policy = frames ? "video+citra" : "video";
+    // Pose (landmark ternormalisasi) tahan terhadap beda kamera/latar/cahaya; citra paling rentan.
+    // Bila cabang citra tidak sepakat dengan cabang video, putuskan dari pose saja.
+    if (frames) {
+      const per = Object.fromEntries(r.modalityTop.map((m) => [m.modality, m]));
+      if (per.video && per.image && per.video.label !== per.image.label) {
+        r = await this.xmf.run({ pose, frames: null, text: this.contextText });
+        policy = "video (citra tidak sepakat)";
+      }
+    }
+    this.lastFusion = { weights: r.modalityWeights, perModality: r.modalityTop, mask: r.mask, latencyMs: r.latencyMs, policy };
     // kembalikan logit dalam bentuk log-prob agar softmax induk menghasilkan probabilitas yang sama
     return { logits: { data: Float32Array.from(r.probs, (p) => Math.log(Math.max(p, 1e-9))) } };
   }
@@ -406,6 +457,8 @@ export class XmfRecognizer extends SignRecognizer {
     if (res && this.engine === "xmf" && res.source === "onnx-m0-neural") {
       res.source = "onnx-xmf-fusion";
       res.fusion = this.lastFusion;
+      res.lettersInWindow = this._windowLetters || 0;   // huruf ejaan yang keluar selama jendela isyarat ini
+      res.segmentEnd = this.lastSegmentEnd || null;
     }
     return res;
   }
