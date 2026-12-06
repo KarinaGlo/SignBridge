@@ -77,3 +77,10 @@ test("huruf yang terbaca di tengah isyarat tidak membatalkan kata (keputusan eja
   await play(r, [...move(10), ...rest(10)], t);
   assert.equal(r.calls.length, 1);
 });
+
+test("isyarat pelan (tangan masuk lalu diam, mis. SAYA) tetap terekam sebagai kata", async () => {
+  const r = makeRec();
+  const slowIn = Array.from({ length: 8 }, (_, i) => frame(0, 0.001 * i));   // gerak sangat kecil, di bawah ambang gerak
+  await play(r, [...rest(10), ...slowIn, ...hold(32), ...rest(10)]);
+  assert.equal(r.calls.length, 1);
+});

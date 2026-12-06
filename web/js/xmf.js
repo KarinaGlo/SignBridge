@@ -359,7 +359,12 @@ export class XmfRecognizer extends SignRecognizer {
     if (this.state === SIGN_STATE.CLASSIFYING) return null;
 
     if (!this.win) {
-      if (inSpace && energy >= APP_CONFIG.motionStartThreshold && !this.waitForRest) {
+      // Mulai jendela saat tangan BERGERAK, atau saat tangan baru MASUK ruang isyarat setelah >= 0,2 dtk di luar
+      // (isyarat pelan seperti SAYA: tangan naik pelan lalu diam di dada, tidak pernah melewati ambang gerak).
+      if (!inSpace) { if (this.outSince == null) this.outSince = now; }
+      const entered = inSpace && this.outSince != null && now - this.outSince >= 200;
+      if (inSpace) this.outSince = null;
+      if (inSpace && (energy >= APP_CONFIG.motionStartThreshold || entered) && !this.waitForRest) {
         this.win = { frames: this.preRoll.slice(), start: now, lastMove: now, outSince: null, moved: 0 };
         this.lettersInWindow = 0;
         this.setState(SIGN_STATE.RECORDING, { frames: this.win.frames.length, energy });
@@ -388,7 +393,7 @@ export class XmfRecognizer extends SignRecognizer {
     this.waitForRest = end !== "tangan turun";       // isyarat berikutnya dimulai oleh gerakan baru
     const seq = w.frames.filter((f) => hasDetectedHands(f));
     const durMs = now - w.start;
-    if (seq.length < 6 || durMs < this.minActiveDurationMs || w.moved < 4) {
+    if (seq.length < 6 || durMs < this.minActiveDurationMs) {
       this.setState(SIGN_STATE.IDLE, { reason: "gerakan-terlalu-singkat" });
       return null;
     }
