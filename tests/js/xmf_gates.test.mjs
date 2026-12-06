@@ -70,10 +70,10 @@ test("gerakan terlalu singkat diabaikan", async () => {
   assert.equal(r.calls.length, 0);
 });
 
-test("dua huruf ejaan atau lebih dalam satu jendela = sedang mengeja, bukan kata", async () => {
+test("huruf yang terbaca di tengah isyarat tidak membatalkan kata (keputusan ejaan vs kata di app)", async () => {
   const r = makeRec();
   let t = await play(r, [...rest(5), ...move(10)]);
   r.noteAlphabetEmitted(); r.noteAlphabetEmitted();
   await play(r, [...move(10), ...rest(10)], t);
-  assert.equal(r.calls.length, 0);
+  assert.equal(r.calls.length, 1);
 });

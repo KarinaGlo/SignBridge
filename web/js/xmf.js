@@ -388,10 +388,6 @@ export class XmfRecognizer extends SignRecognizer {
     this.waitForRest = end !== "tangan turun";       // isyarat berikutnya dimulai oleh gerakan baru
     const seq = w.frames.filter((f) => hasDetectedHands(f));
     const durMs = now - w.start;
-    if (this.lettersInWindow >= 2) {
-      this.setState(SIGN_STATE.IDLE, { reason: "ejaan-jari" });
-      return null;
-    }
     if (seq.length < 6 || durMs < this.minActiveDurationMs || w.moved < 4) {
       this.setState(SIGN_STATE.IDLE, { reason: "gerakan-terlalu-singkat" });
       return null;

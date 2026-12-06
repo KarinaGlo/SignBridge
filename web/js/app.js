@@ -52,7 +52,12 @@ class SignBridgeApp {
     this.xmfFrames = new XmfFrameStore({ videoEl: () => document.getElementById("camera-video") });
     this.recognizer = new XmfRecognizer({
       frameStore: this.xmfFrames,
-      onStateChange: (info) => this.updateStateBadge(info),
+      onStateChange: (info) => {
+        if (info?.state === SIGN_STATE.IDLE && ["gerakan-terlalu-singkat", "ejaan-jari"].includes(info.reason)) {
+          this.flushHeldLetters();
+        }
+        this.updateStateBadge(info);
+      },
       onPrediction: (pred) => this.handleSignPrediction(pred)
     });
     this.xmfAlphabet = new XmfAlphabet({
@@ -823,7 +828,14 @@ class SignBridgeApp {
     const letter = String(pred.letter).toUpperCase();
     this.recognizer?.noteAlphabetEmitted?.();
     const inPractice = this.currentAppTab === "panel-practice";
-    if (!inPractice) this.spelling.push(letter, performance.now());
+    // Mode Hibrid: selama jendela isyarat kata terbuka, huruf DITAHAN dulu. Kalau jendela itu ternyata kata,
+    // huruf dibuang (itu pose tahan di tengah isyarat); kalau bukan, huruf masuk ke ejaan.
+    const holding = this.recognitionMode === "hybrid" && this.recognizer?.engine === "xmf" &&
+      this.recognizer.state === SIGN_STATE.RECORDING;
+    if (!inPractice) {
+      if (holding) (this.heldLetters = this.heldLetters || []).push(letter);
+      else this.spelling.push(letter, performance.now());
+    }
 
     const top3El = document.getElementById("top3-predictions");
     if (top3El && Array.isArray(pred.top3)) {
@@ -837,7 +849,7 @@ class SignBridgeApp {
 
     // Huruf TIDAK lagi diucapkan satu per satu di mode komunikasi; cukup tampil di layar.
     // Di Mode Latihan, umpan balik per huruf tetap disuarakan.
-    if (this.vision) this.vision.setHudText(`EJAAN: ${this.spelling.word}_`);
+    if (this.vision) this.vision.setHudText(holding ? `ISYARAT…` : `EJAAN: ${this.spelling.word}_`);
     if (this.autoSpeak && (inPractice || APP_CONFIG.spelling?.speakEachLetter)) {
       const lang = this.bridgeDirection === "ID-PH" ? "id-ID" : "fil-PH";
       speakText(`Huruf ${letter}`, lang);
@@ -854,12 +866,29 @@ class SignBridgeApp {
     }
   }
 
+  flushHeldLetters() {
+    const held = this.heldLetters || [];
+    this.heldLetters = [];
+    const t = performance.now();
+    for (const L of held) this.spelling.push(L, t);
+  }
+
   async handleSignPrediction(pred) {
     if (this.currentAppTab === "panel-recorder") return;
+    // Hibrid: putuskan nasib huruf yang ditahan selama jendela ini
+    const held = (this.heldLetters || []).length;
+    const accepted = Boolean(pred && pred.canAutoSpeak && pred.gloss);
+    const spellingLike = held >= 3 && (pred?.confidence || 0) < 0.8;   // banyak huruf & kata tidak sangat yakin = mengeja
+    if (!accepted || spellingLike) {
+      this.flushHeldLetters();
+      if (spellingLike) return;
+    } else {
+      this.heldLetters = [];
+    }
     const top3El = document.getElementById("top3-predictions");
     if (top3El && pred && Array.isArray(pred.top3) && pred.top3.length > 0) {
-      const autoConf = APP_CONFIG.autoSpeakConfidenceThreshold || 0.50;
-      const candConf = APP_CONFIG.candidateConfidenceThreshold || 0.25;
+      const autoConf = this.recognizer?.minConfidence ?? APP_CONFIG.autoSpeakConfidenceThreshold ?? 0.50;
+      const candConf = this.recognizer?.candidateConfidenceThreshold ?? APP_CONFIG.candidateConfidenceThreshold ?? 0.25;
 
       top3El.innerHTML = pred.top3
         .filter((item) => item.confidence >= candConf)
@@ -891,10 +920,6 @@ class SignBridgeApp {
       });
     }
 
-    // Mode Hibrid: ada huruf ejaan terbaca di jendela ini dan kata tidak meyakinkan -> pengguna sedang mengeja
-    if (pred && pred.canAutoSpeak && Number(pred.lettersInWindow || 0) >= 1 && (pred.confidence || 0) < 0.75) {
-      return;
-    }
     if (pred && pred.canAutoSpeak && pred.gloss) {
       const now = performance.now();
       const lastGloss = this.accumulatedGlosses[this.accumulatedGlosses.length - 1];
@@ -906,9 +931,6 @@ class SignBridgeApp {
         return;
       }
 
-      // Huruf liar yang terbaca saat tangan menahan pose di tengah isyarat kata: buang dari ejaan
-      const stray = Number(pred.lettersInWindow || 0);
-      if (stray > 0) for (let k = 0; k < stray; k++) this.spelling.backspace();
       if (this.spelling.pending) await this.spelling.commit("sign_accepted");
       const concept = CLASSROOM_CONCEPTS.find((c) => c.bisindo === pred.gloss);
       await this.appendGloss(pred.gloss, pred.confidence || 0.90);
