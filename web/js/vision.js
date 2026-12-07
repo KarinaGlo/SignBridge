@@ -287,7 +287,7 @@ export function drawSkeleton86(
 
   const hasHand = leftHandPts.length > 0 || rightHandPts.length > 0;
   const defaultHud = hasHand
-    ? "GRAPH ST-GCN AKTIF: Tangan Terdeteksi — Peragakan Isyarat BISINDO/FSL atau Abjad A-Z"
+    ? "TANGAN TERDETEKSI — peragakan isyarat BISINDO atau huruf A–Z"
     : "MENUNGGU TANGAN: Angkat 1 atau 2 tangan ke depan kamera untuk mulai berisyarat";
 
   ctx.save();
