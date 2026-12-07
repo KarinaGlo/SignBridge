@@ -30,7 +30,7 @@
 
   <nav class="tabs" role="tablist" aria-label="Bagian aplikasi">
     <button class="tab active" role="tab" aria-selected="true" data-tab="chat">Percakapan</button>
-    <button class="tab" role="tab" aria-selected="false" data-tab="dict">Kamus</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="dict">Contoh Peragaan &amp; Latihan</button>
   </nav>
 
   <main>
@@ -43,7 +43,7 @@
             <span class="who who-tuli">Pengguna Tuli</span>
             <span class="muted small">berisyarat ke kamera</span>
           </div>
-          <div class="cam">
+          <div class="cam" id="cam-box">
             <video id="camera-video" playsinline muted></video>
             <canvas id="camera-canvas" width="640" height="480"></canvas>
             <div class="cam-top">
@@ -102,22 +102,44 @@
       </div>
     </section>
 
-    <!-- Kamus -->
+    <!-- Contoh peragaan & latihan -->
     <section id="tab-dict" class="panel" role="tabpanel" hidden>
       <div class="grid2">
         <div class="card">
+          <div class="card-head">
+            <span class="who who-dengar">Contoh peragaan</span>
+            <span class="muted small" id="dict-source">pilih kata atau huruf</span>
+          </div>
+          <canvas id="dict-canvas" class="stage big" width="640" height="480"></canvas>
+          <p id="dict-caption" class="caption">Pilih kata atau huruf di bawah.</p>
+          <p id="dict-guide" class="guide" hidden></p>
+          <div class="row center">
+            <button id="dict-slow" class="btn" disabled>🐢 Lambat</button>
+            <button id="dict-test" class="btn" disabled>Uji model pada contoh ini</button>
+          </div>
+          <p id="dict-result" class="hint center"></p>
           <p class="label">32 kata BISINDO</p>
           <div id="dict-words" class="chips"></div>
           <p class="label">Ejaan jari A–Z</p>
           <div id="dict-letters" class="chips letters"></div>
         </div>
         <div class="card">
-          <canvas id="dict-canvas" class="stage big" width="640" height="480"></canvas>
-          <p id="dict-caption" class="caption">Pilih kata atau huruf.</p>
-          <div class="row">
-            <button id="dict-test" class="btn" disabled>Uji model pada peraga ini</button>
+          <div class="card-head">
+            <span class="who who-tuli">Coba peragakan</span>
+            <span class="muted small" id="practice-mode-note">mode menyesuaikan target</span>
           </div>
-          <p id="dict-result" class="hint"></p>
+          <div id="practice-cam-slot"></div>
+          <div class="row">
+            <button id="practice-cam-btn" class="btn primary">Mulai Kamera</button>
+          </div>
+          <div class="practice-box">
+            <p class="label">Target</p>
+            <p id="practice-target" class="practice-target">–</p>
+            <p class="label">Terbaca dari kamera</p>
+            <p id="practice-read" class="practice-read">–</p>
+            <p id="practice-verdict" class="practice-verdict"></p>
+            <p class="hint">Huruf: pakai satu atau dua tangan sesuai contoh, tahan diam ±1 detik di depan dada. Kata: angkat tangan → peragakan → turunkan tangan.</p>
+          </div>
         </div>
       </div>
     </section>

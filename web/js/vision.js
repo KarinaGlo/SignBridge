@@ -305,6 +305,8 @@ export function drawSkeleton86(
     ctx.fillText(text, 0, 0);
     ctx.restore();
   } else {
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
     ctx.fillText(text, 14, height - 16);
   }
   ctx.restore();

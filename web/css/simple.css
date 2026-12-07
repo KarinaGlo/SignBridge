@@ -157,3 +157,17 @@ h1 { margin: 0; font-size: 1.45rem; font-weight: 800; letter-spacing: 0.06em; co
 .caption { margin: 10px 0 0; font-weight: 700; text-align: center; min-height: 1.5em; color: var(--navy); }
 
 .foot { margin-top: 22px; color: var(--muted); font-size: 0.78rem; text-align: center; }
+
+/* Contoh peragaan & latihan */
+.center { text-align: center; justify-content: center; }
+.guide { margin: 6px auto 0; max-width: 520px; text-align: center; font-size: 0.92rem; color: var(--ink); background: var(--amber-soft); padding: 8px 12px; border-radius: 10px; }
+.practice-box { margin-top: 12px; padding: 12px; background: var(--navy-soft); border-radius: 10px; }
+.practice-box .label:first-child { margin-top: 0; }
+.practice-target { margin: 0; font-size: 1.5rem; font-weight: 800; color: var(--navy); }
+.practice-read { margin: 0; min-height: 1.8em; }
+.practice-verdict { margin: 10px 0 0; font-weight: 700; padding: 8px 12px; border-radius: 10px; background: var(--surface); color: var(--muted); }
+.practice-verdict:empty { display: none; }
+.practice-verdict.good { background: var(--ok-soft); color: var(--ok); }
+.practice-verdict.near { background: var(--warn-soft); color: var(--warn); }
+.practice-verdict.bad { background: #fdecea; color: var(--danger); }
+#tab-dict .letters .chip { width: 36px; }

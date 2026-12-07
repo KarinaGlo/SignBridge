@@ -166,6 +166,7 @@ class SimpleApp {
           p.classList.toggle("active", on);
           p.hidden = !on;
         });
+        this.onTabChange(name);
       })
     );
     $("tts-toggle").addEventListener("change", (e) => { this.autoSpeak = e.target.checked; });
@@ -191,6 +192,7 @@ class SimpleApp {
         $("sign-state").textContent = "Kamera mati";
         $("framing-hint").hidden = true;
         this.spelling.commit("manual");
+        this.syncPracticeCamBtn();
         return;
       }
       btn.disabled = true;
@@ -202,6 +204,7 @@ class SimpleApp {
         btn.classList.remove("primary");
         $("cam-placeholder").hidden = true;
         $("sign-state").textContent = "Siap — angkat tangan";
+        this.syncPracticeCamBtn();
       } catch (e) {
         btn.textContent = "Mulai Kamera";
         $("cam-placeholder").innerHTML = `<span>Kamera tidak bisa dibuka: ${esc(e.message || e)}.<br>Izinkan akses kamera lalu coba lagi.</span>`;
@@ -216,17 +219,9 @@ class SimpleApp {
       hibrid: "Angkat tangan → peragakan satu kata → turunkan tangan. Untuk mengeja, tahan tiap huruf ±½ detik lalu turunkan tangan."
     };
     document.querySelectorAll(".seg-btn").forEach((b) =>
-      b.addEventListener("click", () => {
-        this.mode = b.dataset.mode;
-        document.querySelectorAll(".seg-btn").forEach((x) => {
-          x.classList.toggle("active", x === b);
-          x.setAttribute("aria-pressed", String(x === b));
-        });
-        $("mode-hint").textContent = hints[this.mode];
-        this.spelling.commit("manual");
-        this.heldLetters = [];
-      })
+      b.addEventListener("click", () => this.setMode(b.dataset.mode))
     );
+    this.modeHints = hints;
 
     $("send-sign-btn").addEventListener("click", () => { unlockSpeechAudio(); this.sendDraft(); });
     $("undo-btn").addEventListener("click", () => {
@@ -243,6 +238,17 @@ class SimpleApp {
       this.renderDraft();
       $("candidates").innerHTML = "";
     });
+  }
+
+  setMode(mode) {
+    this.mode = mode;
+    document.querySelectorAll(".seg-btn").forEach((x) => {
+      x.classList.toggle("active", x.dataset.mode === mode);
+      x.setAttribute("aria-pressed", String(x.dataset.mode === mode));
+    });
+    $("mode-hint").textContent = this.modeHints[mode];
+    if (!this.practiceOn) this.spelling.commit("manual");
+    this.heldLetters = [];
   }
 
   onFrame({ kp86, rightHand21, leftHand21, hasVisibleHand }) {
@@ -303,6 +309,7 @@ class SimpleApp {
   onLetter(pred) {
     if (!pred?.letter || this.testTarget) return;
     const letter = String(pred.letter).toUpperCase();
+    if (this.practiceOn) return this.onPracticeRead({ key: letter, confidence: pred.confidence, top: (pred.top3 || []).map((t) => ({ key: t.letter, confidence: t.confidence })) });
     this.recognizer.noteAlphabetEmitted?.();
     // Hibrid: selama jendela isyarat kata terbuka, huruf ditahan dulu; diputuskan saat jendela selesai
     const holding = this.mode === "hibrid" && this.recognizer.engine === "xmf" && this.recognizer.state === SIGN_STATE.RECORDING;
@@ -325,15 +332,24 @@ class SimpleApp {
   async onSign(pred) {
     if (this.testTarget) return this.showTestResult(pred);
     if (!pred) return;
+    if (this.practiceOn) {
+      const top = (pred.top3 || []).filter((t) => t.gloss).map((t) => ({ key: t.gloss, confidence: t.confidence }));
+      if (top.length) this.onPracticeRead({ key: pred.canAutoSpeak ? pred.gloss : null, confidence: pred.confidence, top });
+      return;
+    }
     const held = this.heldLetters.length;
     const accepted = Boolean(pred.canAutoSpeak && pred.gloss);
     const spellingLike = held >= 3 && (pred.confidence || 0) < 0.8;  // banyak huruf & kata tidak sangat yakin = mengeja
+    let dropped = [];
     if (!accepted || spellingLike) {
       this.flushHeld();
       if (spellingLike) return;
-    } else this.heldLetters = [];
+    } else {
+      dropped = this.heldLetters;
+      this.heldLetters = [];
+    }
 
-    this.renderCandidates(pred);
+    this.renderCandidates(pred, dropped);
     if (accepted) {
       const now = performance.now();
       const last = this.draft[this.draft.length - 1];
@@ -344,7 +360,7 @@ class SimpleApp {
     }
   }
 
-  renderCandidates(pred) {
+  renderCandidates(pred, droppedLetters = []) {
     const box = $("candidates");
     const candMin = this.recognizer.candidateConfidenceThreshold ?? 0.2;
     const autoMin = this.recognizer.minConfidence ?? 0.45;
@@ -361,6 +377,22 @@ class SimpleApp {
         this.addDraftWord(b.dataset.gloss);
       })
     );
+    // Mode Hibrid: kalau yang dimaksud sebenarnya huruf (mis. "A"), satu ketukan mengganti kata dengan huruf itu
+    if (droppedLetters.length && pred.canAutoSpeak) {
+      const letters = droppedLetters.join("");
+      const alt = document.createElement("button");
+      alt.className = "chip ejaan";
+      alt.innerHTML = `Bukan kata? Eja <b>${esc(letters)}</b>`;
+      alt.addEventListener("click", () => {
+        const last = this.draft[this.draft.length - 1];
+        if (last?.gloss === pred.gloss) this.draft.pop();
+        const t = performance.now();
+        for (const L of letters) this.spelling.push(L, t);
+        this.renderDraft();
+        box.innerHTML = "";
+      });
+      box.appendChild(alt);
+    }
   }
 
   label(gloss) {
@@ -549,7 +581,37 @@ class SimpleApp {
     log.scrollTop = log.scrollHeight;
   }
 
-  /* =================== Kamus =================== */
+  /* =================== Contoh peragaan & latihan =================== */
+  onTabChange(name) {
+    const box = $("cam-box");
+    if (!this.camHome) this.camHome = { parent: box.parentNode, next: box.nextSibling };
+    if (name === "dict") {
+      // kamera dipindah ke tab latihan (satu kamera, satu pengenal)
+      $("practice-cam-slot").appendChild(box);
+      this.practiceOn = true;
+      this.modeBeforePractice = this.mode;
+      if (this.dictKey) this.applyPracticeMode(this.dictKey);
+      this.syncPracticeCamBtn();
+    } else if (this.practiceOn) {
+      this.camHome.parent.insertBefore(box, this.camHome.next);
+      this.practiceOn = false;
+      this.setMode(this.modeBeforePractice || "hibrid");
+    }
+  }
+
+  syncPracticeCamBtn() {
+    const b = $("practice-cam-btn");
+    b.textContent = this.camOn ? "Hentikan Kamera" : "Mulai Kamera";
+    b.classList.toggle("primary", !this.camOn);
+  }
+
+  /** Huruf -> mode Ejaan, kata -> mode Kata, supaya latihan tidak tercampur. */
+  applyPracticeMode(key) {
+    const isLetter = key.length === 1;
+    this.setMode(isLetter ? "ejaan" : "kata");
+    $("practice-mode-note").textContent = isLetter ? "mode Ejaan A–Z" : "mode Kata";
+  }
+
   buildDictionary() {
     $("dict-words").innerHTML = this.concepts
       .map((c) => `<button class="chip" data-key="${esc(c.bisindo)}">${esc(c.id_text)}${hasRealReference(c.bisindo) ? "" : " <small>*</small>"}</button>`)
@@ -562,6 +624,14 @@ class SimpleApp {
       })
     );
     $("dict-test").addEventListener("click", () => this.testDictItem());
+    $("dict-slow").addEventListener("click", () => {
+      this.slowDemo = !this.slowDemo;
+      $("dict-slow").textContent = this.slowDemo ? "🐇 Normal" : "🐢 Lambat";
+      if (this.dictKey) this.showDictItem(this.dictKey);
+    });
+    $("practice-cam-btn").addEventListener("click", async () => {
+      $("cam-btn").click();   // tombol kamera utama yang sama; status disinkronkan dari sana
+    });
     this.drawIdle("dict-canvas", "Pilih kata atau huruf");
   }
 
@@ -570,13 +640,47 @@ class SimpleApp {
     const isLetter = key.length === 1;
     const name = isLetter ? `Huruf ${key}` : this.label(key);
     const real = hasRealReference(key);
-    const src = real ? (isLetter ? "foto alfabet tervalidasi Kawan Tuli" : "klip asli WL-BISINDO") : "ilustrasi (belum ada data asli)";
-    const seq = generateReferenceSignKeypoints(key, isLetter ? 24 : 64);
-    this.playClips("dict", "dict-canvas", "dict-caption", [{ label: `${name} · ${src}`, seq }], null, true);
+    $("dict-source").textContent = real
+      ? (isLetter ? "dari foto alfabet tervalidasi Kawan Tuli" : "dari klip asli WL-BISINDO")
+      : "ilustrasi (belum ada data asli)";
+    const concept = CLASSROOM_CONCEPTS.find((c) => c.bisindo === key);
+    const guide = !isLetter && concept?.guide ? concept.guide : "";
+    $("dict-guide").textContent = guide ? `Petunjuk: ${guide}` : "";
+    $("dict-guide").hidden = !guide;
+
+    // Huruf adalah pose diam: ditahan lama agar mudah ditiru. Kata diputar penuh (lambat = 2x lebih lama).
+    const n = isLetter ? 24 : this.slowDemo ? 128 : 64;
+    const seq = generateReferenceSignKeypoints(key, n);
+    this.playClips("dict", "dict-canvas", "dict-caption", [{ label: name, seq }], null, true, this.slowDemo ? 12 : 20);
+    $("dict-slow").disabled = isLetter;
     const btn = $("dict-test");
     btn.disabled = isLetter || !real || this.recognizer.engine !== "xmf";
     btn.title = isLetter ? "Uji model tersedia untuk isyarat kata" : "";
     $("dict-result").textContent = "";
+
+    $("practice-target").textContent = name;
+    $("practice-read").textContent = "–";
+    $("practice-verdict").textContent = this.camOn ? "Silakan peragakan…" : "Tekan Mulai Kamera lalu peragakan.";
+    $("practice-verdict").className = "practice-verdict";
+    if (this.practiceOn) this.applyPracticeMode(key);
+  }
+
+  onPracticeRead({ key, confidence, top }) {
+    const target = this.dictKey;
+    const name = (k) => (k.length === 1 ? `Huruf ${k}` : this.label(k));
+    $("practice-read").innerHTML = top.slice(0, 3).map((t) => `<span class="chip static ${t.key === target ? "ok" : ""}">${esc(name(t.key))} <b>${pct(t.confidence)}</b></span>`).join(" ");
+    const v = $("practice-verdict");
+    if (!target) { v.textContent = "Pilih target dulu di sebelah kiri."; v.className = "practice-verdict"; return; }
+    if (key === target) {
+      v.textContent = `✅ Tepat! ${name(target)} terbaca (${pct(confidence)}).`;
+      v.className = "practice-verdict good";
+    } else if (top.some((t) => t.key === target)) {
+      v.textContent = `Hampir — ${name(target)} masuk kandidat. Ulangi lebih jelas, ikuti contoh.`;
+      v.className = "practice-verdict near";
+    } else {
+      v.textContent = `Belum — terbaca ${key ? name(key) : "kurang jelas"}. Bandingkan bentuk tangan dengan contoh.`;
+      v.className = "practice-verdict bad";
+    }
   }
 
   async testDictItem() {
@@ -614,12 +718,11 @@ class SimpleApp {
     ctx.fillText(text, c.width / 2, c.height / 2);
   }
 
-  playClips(slot, canvasId, captionId, clips, onClip = null, loop = false) {
+  playClips(slot, canvasId, captionId, clips, onClip = null, loop = false, fps = 20) {
     if (this.anim[slot]) cancelAnimationFrame(this.anim[slot]);
     const c = $(canvasId);
     const ctx = c.getContext("2d");
     if (!clips.length) return;
-    const fps = 20;
     let ci = 0, fi = 0, last = 0;
     const tick = (t) => {
       if (t - last >= 1000 / fps) {
