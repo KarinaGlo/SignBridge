@@ -4,11 +4,13 @@
  * Menyimpan aset statis (HTML, CSS, JS) dan model ONNX di Cache Storage.
  */
 
-const CACHE_NAME = "signbridge-v15-simple-ui";
+const CACHE_NAME = "signbridge-v16-chat";
 const CORE_ASSETS = [
   "./",
   "./index.html",
   "./css/simple.css",
+  "./img/logo-mark.png",
+  "./img/favicon.png",
   "./css/style.css",
   "./versi-lengkap.html",
   "./manifest.webmanifest",

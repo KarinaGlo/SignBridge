@@ -3,9 +3,12 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>SignBridge — BISINDO ↔ Teks & Suara</title>
-  <meta name="description" content="Penerjemah dua arah Bahasa Isyarat Indonesia (BISINDO) dan ejaan jari A–Z, berjalan langsung di browser." />
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230e7c6e' stroke-width='2.5'><path d='M7 16l-4-4 4-4'/><path d='M17 8l4 4-4 4'/><path d='M14 4l-4 16'/></svg>" />
+  <title>SignBridge — Percakapan Tuli ↔ Dengar (BISINDO)</title>
+  <meta name="description" content="Percakapan dua arah antara pengguna Tuli (BISINDO & ejaan jari A–Z) dan pengguna Dengar (suara/teks), berjalan langsung di browser." />
+  <meta name="theme-color" content="#ffffff" />
+  <link rel="icon" type="image/png" href="./img/favicon.png" />
+  <link rel="apple-touch-icon" href="./img/icon-192.png" />
+  <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="stylesheet" href="./css/simple.css" />
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/holistic/holistic.js" crossorigin="anonymous" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.18.0/dist/ort.min.js" defer></script>
@@ -13,10 +16,10 @@
 <body>
   <header class="top">
     <div class="brand">
-      <span class="logo" aria-hidden="true">&lt;/&gt;</span>
+      <img src="./img/logo-mark.png" alt="" class="logo" width="48" height="48" />
       <div>
-        <h1>SignBridge</h1>
-        <p class="sub">BISINDO &amp; ejaan jari A–Z ↔ teks &amp; suara</p>
+        <h1>SIGNBRIDGE</h1>
+        <p class="sub">Percakapan dua arah Tuli ↔ Dengar · BISINDO &amp; ejaan jari A–Z</p>
       </div>
     </div>
     <div class="top-right">
@@ -26,16 +29,20 @@
   </header>
 
   <nav class="tabs" role="tablist" aria-label="Bagian aplikasi">
-    <button class="tab active" role="tab" aria-selected="true" data-tab="sign">Isyarat → Teks</button>
-    <button class="tab" role="tab" aria-selected="false" data-tab="speak">Teks / Suara → Isyarat</button>
+    <button class="tab active" role="tab" aria-selected="true" data-tab="chat">Percakapan</button>
     <button class="tab" role="tab" aria-selected="false" data-tab="dict">Kamus</button>
   </nav>
 
   <main>
-    <!-- 1. Isyarat -> Teks & Suara -->
-    <section id="tab-sign" class="panel active" role="tabpanel">
+    <!-- Percakapan dua arah -->
+    <section id="tab-chat" class="panel active" role="tabpanel">
       <div class="grid2">
+        <!-- Sisi pengguna Tuli -->
         <div class="card">
+          <div class="card-head">
+            <span class="who who-tuli">Pengguna Tuli</span>
+            <span class="muted small">berisyarat ke kamera</span>
+          </div>
           <div class="cam">
             <video id="camera-video" playsinline muted></video>
             <canvas id="camera-canvas" width="640" height="480"></canvas>
@@ -54,58 +61,58 @@
             </div>
           </div>
           <p class="hint" id="mode-hint">Angkat tangan → peragakan satu kata → turunkan tangan. Untuk mengeja, tahan tiap huruf ±½ detik lalu turunkan tangan.</p>
+
+          <div class="draft">
+            <p class="label">Sedang diisyaratkan <span class="muted" id="autosend-note">(terkirim otomatis setelah jeda)</span></p>
+            <p id="draft" class="draft-text empty">–</p>
+            <p id="spelling" class="spelling" hidden></p>
+            <div id="candidates" class="chips"></div>
+            <div class="row">
+              <button id="send-sign-btn" class="btn primary" disabled>Kirim</button>
+              <button id="undo-btn" class="btn">Hapus kata</button>
+              <button id="clear-btn" class="btn ghost">Batal</button>
+            </div>
+          </div>
         </div>
 
-        <div class="card out">
-          <p class="label">Hasil terjemahan</p>
-          <p id="sentence" class="sentence empty">Belum ada isyarat.</p>
-          <p class="label">Sedang dieja</p>
-          <p id="spelling" class="spelling">–</p>
-          <p class="label">Kandidat <span class="muted">(ketuk untuk memilih)</span></p>
-          <div id="candidates" class="chips"><span class="muted">–</span></div>
-          <div class="row">
-            <button id="speak-btn" class="btn">🔊 Ucapkan</button>
-            <button id="undo-btn" class="btn">Hapus kata terakhir</button>
-            <button id="clear-btn" class="btn ghost">Hapus semua</button>
+        <!-- Percakapan + sisi pengguna Dengar -->
+        <div class="card chat-card">
+          <div class="card-head">
+            <span class="who who-dengar">Percakapan</span>
+            <button id="chat-clear" class="link">Bersihkan</button>
           </div>
-          <p class="label">Riwayat</p>
-          <ol id="history" class="history"></ol>
+          <div id="stage-wrap" class="stage-wrap" hidden>
+            <canvas id="speak-canvas" class="stage" width="640" height="480"></canvas>
+            <div class="stage-info">
+              <p class="small muted">Peraga isyarat untuk pengguna Tuli</p>
+              <p id="speak-caption" class="caption">–</p>
+              <div id="seq-chips" class="chips"></div>
+            </div>
+          </div>
+          <ol id="chat-log" class="chat-log" aria-live="polite">
+            <li class="chat-empty">Belum ada pesan. Pengguna Tuli berisyarat di kamera; pengguna Dengar bicara lewat 🎤 atau mengetik di bawah.</li>
+          </ol>
+          <p id="mic-status" class="mic-status" hidden></p>
+          <form id="composer" class="composer" autocomplete="off">
+            <button type="button" id="mic-btn" class="btn mic" title="Bicara (pengguna Dengar)" aria-label="Bicara">🎤</button>
+            <input id="chat-input" type="text" placeholder="Pengguna Dengar: ketik atau tekan 🎤 lalu bicara…" />
+            <button type="submit" class="btn accent">Kirim</button>
+          </form>
         </div>
       </div>
     </section>
 
-    <!-- 2. Teks / Suara -> Isyarat -->
-    <section id="tab-speak" class="panel" role="tabpanel" hidden>
-      <div class="grid2">
-        <div class="card">
-          <p class="label">Ketik atau ucapkan kalimat</p>
-          <textarea id="speak-input" rows="3" placeholder="Contoh: saya mau makan, terima kasih"></textarea>
-          <div class="row">
-            <button id="mic-btn" class="btn">🎤 Bicara</button>
-            <button id="play-btn" class="btn primary">Peragakan</button>
-          </div>
-          <p class="label">Urutan isyarat</p>
-          <div id="seq-chips" class="chips"><span class="muted">–</span></div>
-          <p class="hint">Kata yang ada di 32 kosakata diperagakan sebagai isyarat kata. Kata lain dieja huruf demi huruf (ejaan jari).</p>
-        </div>
-        <div class="card">
-          <canvas id="speak-canvas" class="stage" width="640" height="480"></canvas>
-          <p id="speak-caption" class="caption">–</p>
-        </div>
-      </div>
-    </section>
-
-    <!-- 3. Kamus -->
+    <!-- Kamus -->
     <section id="tab-dict" class="panel" role="tabpanel" hidden>
       <div class="grid2">
         <div class="card">
           <p class="label">32 kata BISINDO</p>
-          <div id="dict-words" class="chips grid-chips"></div>
+          <div id="dict-words" class="chips"></div>
           <p class="label">Ejaan jari A–Z</p>
           <div id="dict-letters" class="chips letters"></div>
         </div>
         <div class="card">
-          <canvas id="dict-canvas" class="stage" width="640" height="480"></canvas>
+          <canvas id="dict-canvas" class="stage big" width="640" height="480"></canvas>
           <p id="dict-caption" class="caption">Pilih kata atau huruf.</p>
           <div class="row">
             <button id="dict-test" class="btn" disabled>Uji model pada peraga ini</button>
@@ -116,7 +123,7 @@
     </section>
   </main>
 
-  <footer class="foot">Semua pemrosesan berjalan di perangkat ini · Model: SignBridge-XMF (ONNX) · Data: WL-BISINDO &amp; foto alfabet tervalidasi Kawan Tuli Soloraya</footer>
+  <footer class="foot">Semua pemrosesan isyarat berjalan di perangkat ini · Model SignBridge-XMF (ONNX) · Data: WL-BISINDO &amp; foto alfabet tervalidasi Kawan Tuli Soloraya</footer>
   <script type="module" src="./js/simple.js"></script>
 </body>
 </html>

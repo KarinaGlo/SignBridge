@@ -1,14 +1,14 @@
 /**
  * web/js/simple.js
- * Antarmuka ringkas SignBridge: hanya BISINDO (32 kata) + ejaan jari A–Z.
- *   1. Isyarat -> Teks & Suara (kamera, mode Kata / Ejaan / Hibrid)
- *   2. Teks / Suara -> Isyarat (peraga kerangka dari data asli; kata di luar kosakata dieja)
- *   3. Kamus (peraga tiap kata/huruf + uji model pada peraga itu)
+ * Antarmuka ringkas SignBridge: percakapan dua arah Tuli <-> Dengar, hanya BISINDO (32 kata) + ejaan jari A–Z.
+ *   - Tuli  -> Dengar: isyarat di kamera -> draf kalimat -> pesan (dibacakan TTS)
+ *   - Dengar -> Tuli : suara (Web Speech) / ketik -> pesan + peraga kerangka isyarat
+ *   - Kamus: peraga tiap kata/huruf + uji model pada peraga itu
  * Logika pengenalan sama dengan versi lengkap (versi-lengkap.html / app.js).
  */
 
 import { APP_CONFIG, CLASSROOM_CONCEPTS } from "./config.js";
-import { speakText, unlockSpeechAudio, SpeechListener } from "./speech.js";
+import { speakText, unlockSpeechAudio } from "./speech.js";
 import { VisionManager, drawSkeleton86, generateReferenceSignKeypoints, setReferenceSigns, hasRealReference } from "./vision.js";
 import { SIGN_STATE, isInSigningSpace, checkCameraFraming, computeHandMotionEnergy } from "./recognizer.js";
 import { FingerspellRecognizer } from "./fingerspell.js";
@@ -19,17 +19,78 @@ const $ = (id) => document.getElementById(id);
 const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const pct = (x) => `${Math.round((x || 0) * 100)}%`;
+const clock = () => new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+const AUTO_SEND_MS = 3500;   // draf isyarat terkirim otomatis setelah jeda tanpa kata baru
 
 // Titik (0,0) pada peraga = tidak terdeteksi; untuk model harus NaN (sama seperti MediaPipe live)
 const toModelInput = (seq) => seq.map((f) => f.map((p) => (p[0] === 0 && p[1] === 0 ? [NaN, NaN, NaN] : p)));
+
+/* ------------------------------------------------------------------------------------------
+ * Pengenal suara pengguna Dengar (Web Speech API), mode kontinu: tetap mendengar sampai dimatikan.
+ * Error TIDAK lagi didiamkan — pesannya ditampilkan agar jelas kenapa tidak ada teks.
+ * ---------------------------------------------------------------------------------------- */
+class ContinuousSpeech {
+  constructor({ lang = "id-ID", onInterim, onFinal, onState, onError }) {
+    Object.assign(this, { lang, onInterim, onFinal, onState, onError });
+    this.Ctor = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+    this.on = false;
+  }
+  get supported() { return Boolean(this.Ctor); }
+  start() {
+    if (!this.Ctor) {
+      this.onError("Browser ini tidak mendukung pengenalan suara. Pakai Google Chrome, atau ketik pesannya.");
+      return;
+    }
+    this.on = true;
+    this._spawn();
+    this.onState(true);
+  }
+  stop() {
+    this.on = false;
+    try { this.rec?.stop(); } catch (_e) {}
+    this.onState(false);
+  }
+  _spawn() {
+    const rec = new this.Ctor();
+    rec.lang = this.lang;
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.onresult = (ev) => {
+      let interim = "";
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        const t = ev.results[i][0].transcript.trim();
+        if (ev.results[i].isFinal) { if (t) this.onFinal(t); }
+        else interim += `${t} `;
+      }
+      this.onInterim(interim.trim());
+    };
+    rec.onerror = (ev) => {
+      const msg = {
+        "not-allowed": "Akses mikrofon ditolak. Klik ikon gembok di address bar → izinkan Mikrofon (di Mac cek juga System Settings → Privacy & Security → Microphone).",
+        "service-not-allowed": "Akses mikrofon ditolak. Klik ikon gembok di address bar → izinkan Mikrofon.",
+        "audio-capture": "Mikrofon tidak ditemukan. Periksa mikrofon perangkat.",
+        network: "Pengenal suara Chrome butuh koneksi internet. Periksa koneksi, atau ketik pesannya."
+      }[ev.error];
+      if (msg) { this.on = false; this.onState(false); this.onError(msg); }
+      // "no-speech" / "aborted": abaikan, dimulai lagi di onend selama masih aktif
+    };
+    rec.onend = () => {
+      if (this.on) setTimeout(() => this.on && this._spawn(), 250);
+    };
+    this.rec = rec;
+    try { rec.start(); } catch (e) { this.onError(`Mikrofon gagal dimulai: ${e.message || e}`); }
+  }
+}
 
 class SimpleApp {
   constructor() {
     this.mode = "hibrid";            // "kata" | "ejaan" | "hibrid"
     this.autoSpeak = true;
-    this.words = [];                 // [{text, kind:"kata"|"ejaan", gloss?}]
+    this.draft = [];                 // kata dalam draf isyarat: [{text, kind:"kata"|"ejaan", gloss?}]
+    this.messages = [];              // [{from:"tuli"|"dengar", text, via, steps?}]
     this.heldLetters = [];
     this.lastSpokenAt = 0;
+    this.lastTtsText = "";
     this.testTarget = null;          // saat uji model di Kamus, hasil diarahkan ke Kamus
     this.concepts = [];              // 32 konsep yang benar-benar dikenali model
     this.anim = { speak: null, dict: null };
@@ -38,7 +99,7 @@ class SimpleApp {
     this.spelling = new SpellingBuffer({
       wordPauseMs: sp.wordPauseMs ?? 2200,
       handDownCommitMs: sp.handDownCommitMs ?? 700,
-      onChange: () => this.renderSpelling(),
+      onChange: () => this.renderDraft(),
       onCommit: (word) => this.commitSpelled(word)
     });
     this.frames = new XmfFrameStore({ videoEl: () => $("camera-video") });
@@ -52,25 +113,19 @@ class SimpleApp {
     });
     this.alphabet = new XmfAlphabet({ frameStore: this.frames, onPrediction: (p) => this.onLetter(p) });
     this.fallbackSpeller = new FingerspellRecognizer({ onPrediction: (p) => this.onLetter(p) });
-    this.mic = new SpeechListener({
+    this.speech = new ContinuousSpeech({
       lang: "id-ID",
-      onResult: ({ text, isFinal }) => {
-        $("speak-input").value = text;
-        if (isFinal) this.playSentence();
-      },
-      onStateChange: (st) => {
-        const on = Boolean(st?.listening);
-        $("mic-btn").textContent = on ? "⏹ Berhenti" : "🎤 Bicara";
-        $("mic-btn").classList.toggle("rec", on);
-        this.micOn = on;
-      }
+      onInterim: (t) => this.showInterim(t),
+      onFinal: (t) => this.onHeard(t),
+      onState: (on) => this.renderMic(on),
+      onError: (msg) => this.micMessage(msg, true)
     });
   }
 
   async init() {
     this.bindTabs();
-    this.bindSignTab();
-    this.bindSpeakTab();
+    this.bindSignSide();
+    this.bindHearingSide();
     const refs = fetch("./model/reference_signs.json").then((r) => (r.ok ? r.json() : null)).then(setReferenceSigns).catch(() => {});
 
     let status;
@@ -116,8 +171,8 @@ class SimpleApp {
     $("tts-toggle").addEventListener("change", (e) => { this.autoSpeak = e.target.checked; });
   }
 
-  /* ---------------- 1. Isyarat -> Teks ---------------- */
-  bindSignTab() {
+  /* =================== Sisi pengguna Tuli: isyarat -> pesan =================== */
+  bindSignSide() {
     this.vision = new VisionManager({
       videoEl: $("camera-video"),
       canvasEl: $("camera-canvas"),
@@ -173,23 +228,20 @@ class SimpleApp {
       })
     );
 
-    $("speak-btn").addEventListener("click", () => {
-      unlockSpeechAudio();
-      const t = this.sentenceText();
-      if (t) speakText(t, "id-ID");
-    });
+    $("send-sign-btn").addEventListener("click", () => { unlockSpeechAudio(); this.sendDraft(); });
     $("undo-btn").addEventListener("click", () => {
       if (this.spelling.pending) this.spelling.backspace();
-      else this.words.pop();
-      this.renderSentence();
+      else this.draft.pop();
+      this.renderDraft();
+      this.armAutoSend();
     });
     $("clear-btn").addEventListener("click", () => {
-      if (this.words.length) this.pushHistory(this.sentenceText());
-      this.words = [];
+      this.draft = [];
       this.heldLetters = [];
       this.spelling.clear();
-      this.renderSentence();
-      $("candidates").innerHTML = '<span class="muted">–</span>';
+      clearTimeout(this.autoSendTimer);
+      this.renderDraft();
+      $("candidates").innerHTML = "";
     });
   }
 
@@ -206,7 +258,8 @@ class SimpleApp {
       hint.hidden = false;
     } else hint.hidden = true;
 
-    this.spelling.tick(now, Boolean(hasVisibleHand && inSpace));
+    this.signing = Boolean(hasVisibleHand && inSpace);
+    this.spelling.tick(now, this.signing);
     const activeHand = rightHand21 || leftHand21;
     // Huruf hanya dibaca saat tangan DIAM di ruang isyarat (transisi antar-huruf tidak jadi huruf liar)
     const energy = computeHandMotionEnergy(this._prevKp || null, kp86);
@@ -255,6 +308,7 @@ class SimpleApp {
     const holding = this.mode === "hibrid" && this.recognizer.engine === "xmf" && this.recognizer.state === SIGN_STATE.RECORDING;
     if (holding) this.heldLetters.push(letter);
     else this.spelling.push(letter, performance.now());
+    clearTimeout(this.autoSendTimer);
     this.vision.setHudText(holding ? "ISYARAT…" : `EJAAN: ${this.spelling.word}_`);
     if (Array.isArray(pred.top3)) {
       $("candidates").innerHTML = pred.top3.map((t) => `<span class="chip static">Huruf ${esc(t.letter)} <b>${pct(t.confidence)}</b></span>`).join("");
@@ -282,10 +336,10 @@ class SimpleApp {
     this.renderCandidates(pred);
     if (accepted) {
       const now = performance.now();
-      const last = this.words[this.words.length - 1];
+      const last = this.draft[this.draft.length - 1];
       if (last?.gloss === pred.gloss && now - this.lastSpokenAt < (APP_CONFIG.speechCooldownMs || 1200)) return;
       if (this.spelling.pending) await this.spelling.commit("sign_accepted");
-      this.addWord(pred.gloss);
+      this.addDraftWord(pred.gloss);
       this.lastSpokenAt = now;
     }
   }
@@ -295,108 +349,172 @@ class SimpleApp {
     const candMin = this.recognizer.candidateConfidenceThreshold ?? 0.2;
     const autoMin = this.recognizer.minConfidence ?? 0.45;
     const items = (pred.top3 || []).filter((t) => t.gloss && t.confidence >= candMin);
-    if (!items.length) { box.innerHTML = '<span class="muted">Tidak ada kandidat yang cukup yakin — ulangi isyarat.</span>'; return; }
-    box.innerHTML = items
-      .map((t) => `<button class="chip ${t.confidence >= autoMin ? "ok" : "maybe"}" data-gloss="${esc(t.gloss)}">${esc(this.label(t.gloss))} <b>${pct(t.confidence)}</b></button>`)
-      .join("");
+    if (!items.length) { box.innerHTML = '<span class="muted small">Isyarat kurang jelas — ulangi.</span>'; return; }
+    box.innerHTML =
+      '<span class="muted small">Kandidat:</span> ' +
+      items
+        .map((t) => `<button class="chip ${t.confidence >= autoMin ? "ok" : "maybe"}" data-gloss="${esc(t.gloss)}">${esc(this.label(t.gloss))} <b>${pct(t.confidence)}</b></button>`)
+        .join("");
     box.querySelectorAll("button[data-gloss]").forEach((b) =>
       b.addEventListener("click", () => {
         unlockSpeechAudio();
-        this.addWord(b.dataset.gloss);
+        this.addDraftWord(b.dataset.gloss);
       })
     );
   }
 
   label(gloss) {
     const c = this.concepts.find((x) => x.bisindo === gloss) || CLASSROOM_CONCEPTS.find((x) => x.bisindo === gloss);
-    return c ? c.id_text : gloss;
+    return c ? c.id_text.split("/")[0].trim() : gloss;
   }
 
-  addWord(gloss) {
-    const text = this.label(gloss);
-    this.words.push({ text, kind: "kata", gloss });
-    this.renderSentence();
-    if (this.autoSpeak) speakText(text, "id-ID");
+  addDraftWord(gloss) {
+    this.draft.push({ text: this.label(gloss), kind: "kata", gloss });
+    this.renderDraft();
+    this.armAutoSend();
   }
 
   commitSpelled(word) {
     if (!word) return;
-    const text = word.charAt(0) + word.slice(1).toLowerCase();
-    this.words.push({ text, kind: "ejaan" });
-    this.renderSentence();
-    if (this.autoSpeak) speakText(text, "id-ID");
+    this.draft.push({ text: word.charAt(0) + word.slice(1).toLowerCase(), kind: "ejaan" });
+    this.renderDraft();
+    this.armAutoSend();
   }
 
-  sentenceText() {
-    return this.words.map((w) => w.text).join(" ");
+  /** Draf terkirim sendiri setelah jeda — kecuali tangan masih berisyarat atau ejaan belum selesai. */
+  armAutoSend() {
+    clearTimeout(this.autoSendTimer);
+    if (!this.draft.length) return;
+    this.autoSendTimer = setTimeout(() => {
+      if (this.signing || this.spelling.pending || this.recognizer.state === SIGN_STATE.RECORDING) return this.armAutoSend();
+      this.sendDraft();
+    }, AUTO_SEND_MS);
   }
 
-  renderSentence() {
-    const el = $("sentence");
-    if (!this.words.length) {
-      el.textContent = "Belum ada isyarat.";
+  sendDraft() {
+    clearTimeout(this.autoSendTimer);
+    if (this.spelling.pending) this.spelling.commit("manual");   // memanggil commitSpelled -> masuk draf
+    clearTimeout(this.autoSendTimer);
+    if (!this.draft.length) return;
+    const text = this.draft.map((w) => w.text).join(" ");
+    const parts = this.draft.slice();
+    this.draft = [];
+    this.renderDraft();
+    $("candidates").innerHTML = "";
+    this.addMessage({ from: "tuli", text, parts });
+    this.say(text);
+  }
+
+  say(text) {
+    if (!this.autoSpeak || !text) return;
+    this.lastTtsText = text.toLowerCase();
+    this.ttsUntil = performance.now() + 600 + text.length * 90;   // abaikan mic selama TTS (cegah gema jadi pesan)
+    speakText(text, "id-ID");
+  }
+
+  renderDraft() {
+    const el = $("draft");
+    const sp = this.spelling.word;
+    if (!this.draft.length && !sp) {
+      el.textContent = "–";
       el.classList.add("empty");
     } else {
       el.classList.remove("empty");
-      el.innerHTML = this.words.map((w) => `<span class="w ${w.kind}" title="${w.kind === "kata" ? "isyarat kata" : "ejaan jari"}">${esc(w.text)}</span>`).join(" ");
+      el.innerHTML =
+        this.draft.map((w) => `<span class="w ${w.kind}">${esc(w.text)}</span>`).join(" ") +
+        (sp ? ` <span class="w typing">${esc(sp)}_</span>` : "");
     }
-    this.renderSpelling();
+    $("send-sign-btn").disabled = !this.draft.length && !sp;
   }
 
-  renderSpelling() {
-    const w = this.spelling.word;
-    $("spelling").textContent = w ? `${w}_` : "–";
-  }
-
-  pushHistory(text) {
-    if (!text) return;
-    const li = document.createElement("li");
-    li.textContent = text;
-    $("history").prepend(li);
-    while ($("history").children.length > 8) $("history").lastChild.remove();
-  }
-
-  /* ---------------- 2. Teks / Suara -> Isyarat ---------------- */
-  bindSpeakTab() {
-    $("play-btn").addEventListener("click", () => this.playSentence());
-    $("speak-input").addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); this.playSentence(); }
+  /* =================== Sisi pengguna Dengar: suara/ketik -> pesan + peraga =================== */
+  bindHearingSide() {
+    $("composer").addEventListener("submit", (e) => {
+      e.preventDefault();
+      unlockSpeechAudio();
+      const t = $("chat-input").value.trim();
+      if (!t) return;
+      $("chat-input").value = "";
+      this.addHearingMessage(t, "ketik");
     });
     $("mic-btn").addEventListener("click", () => {
       unlockSpeechAudio();
-      if (this.micOn) this.mic.stop();
-      else this.mic.start().catch((e) => { $("speak-caption").textContent = `Mikrofon tidak tersedia: ${e.message || e}`; });
+      if (this.speech.on) this.speech.stop();
+      else {
+        this.micMessage("");
+        this.speech.start();
+      }
     });
-    this.drawIdle("speak-canvas", "Ketik kalimat lalu tekan Peragakan");
+    $("chat-clear").addEventListener("click", () => {
+      this.messages = [];
+      $("chat-log").innerHTML = '<li class="chat-empty">Percakapan dibersihkan.</li>';
+      $("stage-wrap").hidden = true;
+      if (this.anim.speak) cancelAnimationFrame(this.anim.speak);
+    });
+    if (!this.speech.supported) {
+      $("mic-btn").disabled = true;
+      $("mic-btn").title = "Pengenalan suara tidak didukung browser ini — pakai Chrome";
+    }
+  }
+
+  renderMic(on) {
+    $("mic-btn").classList.toggle("rec", on);
+    $("mic-btn").textContent = on ? "⏹" : "🎤";
+    $("mic-btn").setAttribute("aria-label", on ? "Berhenti mendengar" : "Bicara");
+    if (on) this.micMessage("Mendengarkan… silakan bicara (bahasa Indonesia).");
+    else if (!$("mic-status").classList.contains("err")) this.micMessage("");
+    if (!on) $("chat-input").placeholder = "Pengguna Dengar: ketik atau tekan 🎤 lalu bicara…";
+  }
+
+  micMessage(text, isError = false) {
+    const el = $("mic-status");
+    el.textContent = text;
+    el.hidden = !text;
+    el.classList.toggle("err", isError);
+  }
+
+  showInterim(t) {
+    if (this.speech.on) $("chat-input").placeholder = t ? `“${t}…”` : "Mendengarkan…";
+  }
+
+  onHeard(text) {
+    // Suara TTS dari pesan Tuli bisa tertangkap mic sendiri — abaikan
+    if (performance.now() < (this.ttsUntil || 0) || text.toLowerCase() === this.lastTtsText) return;
+    this.addHearingMessage(text, "suara");
+  }
+
+  addHearingMessage(text, via) {
+    const steps = this.textToSteps(text);
+    this.addMessage({ from: "dengar", text, via, steps });
+    this.playSteps(steps);
   }
 
   /** Kalimat -> deret langkah: kata dalam kosakata = isyarat kata, sisanya dieja A–Z. */
   textToSteps(text) {
     const words = String(text || "").toLowerCase().replace(/[^a-z\s]/g, " ").split(/\s+/).filter(Boolean);
-    const vocab = this.concepts.map((c) => ({ c, keys: [c.bisindo.toLowerCase().replace(/_/g, " "), ...String(c.id_text).toLowerCase().split("/").map((s) => s.trim())] }));
+    const vocab = this.concepts.map((c) => ({
+      c,
+      keys: [c.bisindo.toLowerCase().replace(/_/g, " "), ...String(c.id_text).toLowerCase().split("/").map((s) => s.trim())]
+    }));
     const steps = [];
     for (let i = 0; i < words.length; i++) {
-      // coba frasa dua kata dulu (mis. "terima kasih")
-      const two = i + 1 < words.length ? `${words[i]} ${words[i + 1]}` : null;
+      const two = i + 1 < words.length ? `${words[i]} ${words[i + 1]}` : null;   // frasa dua kata, mis. "terima kasih"
       let hit = two && vocab.find((v) => v.keys.includes(two));
-      if (hit) { steps.push({ kind: "kata", key: hit.c.bisindo, text: hit.c.id_text }); i++; continue; }
+      if (hit) { steps.push({ kind: "kata", key: hit.c.bisindo, text: this.label(hit.c.bisindo) }); i++; continue; }
       hit = vocab.find((v) => v.keys.includes(words[i]));
-      if (hit) { steps.push({ kind: "kata", key: hit.c.bisindo, text: hit.c.id_text }); continue; }
+      if (hit) { steps.push({ kind: "kata", key: hit.c.bisindo, text: this.label(hit.c.bisindo) }); continue; }
       steps.push({ kind: "ejaan", key: words[i].toUpperCase(), text: words[i] });
     }
     return steps;
   }
 
-  playSentence() {
-    const steps = this.textToSteps($("speak-input").value);
+  playSteps(steps) {
+    if (!steps?.length) return;
+    $("stage-wrap").hidden = false;
     const chips = $("seq-chips");
-    if (!steps.length) {
-      chips.innerHTML = '<span class="muted">–</span>';
-      this.drawIdle("speak-canvas", "Ketik kalimat lalu tekan Peragakan");
-      return;
-    }
-    chips.innerHTML = steps.map((s, i) => `<span class="chip static ${s.kind}" data-i="${i}">${s.kind === "kata" ? esc(s.text) : `${esc(s.key)} <small>(eja)</small>`}</span>`).join("");
-    // Rangkai klip: kata = 48 frame, huruf = 14 frame
+    chips.innerHTML = steps
+      .map((s, i) => `<span class="chip static ${s.kind}" data-i="${i}">${s.kind === "kata" ? esc(s.text) : `${esc(s.key)} <small>(eja)</small>`}</span>`)
+      .join("");
     const clips = [];
     steps.forEach((s, i) => {
       if (s.kind === "kata") clips.push({ i, label: s.text, seq: generateReferenceSignKeypoints(s.key, 48) });
@@ -407,10 +525,33 @@ class SimpleApp {
     });
   }
 
-  /* ---------------- 3. Kamus ---------------- */
+  /* =================== Log percakapan =================== */
+  addMessage(msg) {
+    msg.time = clock();
+    this.messages.push(msg);
+    const log = $("chat-log");
+    log.querySelector(".chat-empty")?.remove();
+    const li = document.createElement("li");
+    li.className = `msg ${msg.from}`;
+    const who = msg.from === "tuli" ? "Tuli · isyarat" : `Dengar · ${msg.via}`;
+    const body =
+      msg.from === "tuli"
+        ? msg.parts.map((w) => `<span class="w ${w.kind}">${esc(w.text)}</span>`).join(" ")
+        : esc(msg.text);
+    const action = msg.from === "tuli" ? "🔊 Ucapkan lagi" : "▶ Isyarat lagi";
+    li.innerHTML = `<div class="meta">${who} · ${msg.time}</div><div class="bubble">${body}</div><button class="link replay">${action}</button>`;
+    li.querySelector(".replay").addEventListener("click", () => {
+      unlockSpeechAudio();
+      if (msg.from === "tuli") speakText(msg.text, "id-ID");
+      else this.playSteps(msg.steps);
+    });
+    log.appendChild(li);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  /* =================== Kamus =================== */
   buildDictionary() {
-    const wordsEl = $("dict-words");
-    wordsEl.innerHTML = this.concepts
+    $("dict-words").innerHTML = this.concepts
       .map((c) => `<button class="chip" data-key="${esc(c.bisindo)}">${esc(c.id_text)}${hasRealReference(c.bisindo) ? "" : " <small>*</small>"}</button>`)
       .join("");
     $("dict-letters").innerHTML = LETTERS.map((L) => `<button class="chip" data-key="${L}">${L}</button>`).join("");
@@ -462,12 +603,12 @@ class SimpleApp {
       top.map((t) => `<b>${esc(this.label(t.gloss))}</b> ${pct(t.confidence)}`).join(" · ");
   }
 
-  /* ---------------- Animasi peraga ---------------- */
+  /* =================== Animasi peraga =================== */
   drawIdle(canvasId, text) {
     const c = $(canvasId);
     const ctx = c.getContext("2d");
     ctx.clearRect(0, 0, c.width, c.height);
-    ctx.fillStyle = "#94a3b8";
+    ctx.fillStyle = "#8a9aa8";
     ctx.font = "600 20px system-ui, sans-serif";
     ctx.textAlign = "center";
     ctx.fillText(text, c.width / 2, c.height / 2);
