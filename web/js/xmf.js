@@ -16,6 +16,7 @@
 
 import { SignRecognizer, SIGN_STATE, isInSigningSpace, hasDetectedHands, computeHandMotionEnergy } from "./recognizer.js";
 import { APP_CONFIG } from "./config.js";
+import { fingerprint } from "./personal.js";
 
 // ---------------------------------------------------------------------------
 // Fungsi murni (paritas Python)
@@ -277,7 +278,7 @@ export class XmfModel {
     const modProbs = [0, 1, 2, 3].map((k) => (mask[k] ? softmax(o.modality_logits.data.slice(k * C, (k + 1) * C)) : null));
     const ranked = probs.map((p, i) => ({ index: i, label: m.classes[i], confidence: p })).sort((a, b) => b.confidence - a.confidence);
     return {
-      probs, ranked, top: ranked[0],
+      probs, ranked, top: ranked[0], modProbs,
       modalityWeights: Object.fromEntries(m.modalities.map((k, i) => [k, o.modality_weights.data[i]])),
       modalityTop: modProbs.map((p, k) => (p ? { modality: m.modalities[k], label: m.classes[p.indexOf(Math.max(...p))], confidence: Math.max(...p) } : null)).filter(Boolean),
       mask: Array.from(mask), latencyMs: Math.round(performance.now() - t0),
@@ -450,8 +451,18 @@ export class XmfRecognizer extends SignRecognizer {
       }
     }
     this.lastFusion = { weights: r.modalityWeights, perModality: r.modalityTop, mask: r.mask, latencyMs: r.latencyMs, policy };
+    // Kalibrasi pribadi (opsional): geser probabilitas ke contoh rekaman pengguna yang paling mirip
+    this.lastFeat = fingerprint(r.probs, r.modProbs?.[0]);
+    this.lastRawProbs = r.probs;
+    let probs = r.probs;
+    this.lastPersonal = null;
+    if (this.personal) {
+      this.lastPersonal = this.personal.adjust("gloss", r.probs, this.labels, this.lastFeat);
+      probs = this.lastPersonal.probs;
+      this.lastFusion.personal = { used: this.lastPersonal.used, nearest: this.lastPersonal.nearest, sim: this.lastPersonal.nearestSim };
+    }
     // kembalikan logit dalam bentuk log-prob agar softmax induk menghasilkan probabilitas yang sama
-    return { logits: { data: Float32Array.from(r.probs, (p) => Math.log(Math.max(p, 1e-9))) } };
+    return { logits: { data: Float32Array.from(probs, (p) => Math.log(Math.max(p, 1e-9))) } };
   }
 
   _decorate(res) {
@@ -460,6 +471,8 @@ export class XmfRecognizer extends SignRecognizer {
       res.fusion = this.lastFusion;
       res.lettersInWindow = this._windowLetters || 0;   // huruf ejaan yang keluar selama jendela isyarat ini
       res.segmentEnd = this.lastSegmentEnd || null;
+      res.feat = this.lastFeat || null;                  // sidik untuk kalibrasi pribadi
+      res.personalSpelling = Boolean(this.lastPersonal?.spelling);
     }
     return res;
   }
@@ -515,7 +528,16 @@ export class XmfAlphabet {
         if (box) frames = cropToCHW(snap, box, S);
       }
       const pose = Float32Array.from(normalizeHandsStatic(kp).flat());
-      const r = await this.model.run({ pose, frames });
+      let r = await this.model.run({ pose, frames });
+      this.lastFeat = fingerprint(r.probs, r.modProbs?.[0]);
+      this.onFeature?.(this.lastFeat, r);
+      if (this.personal) {
+        const adj = this.personal.adjust("alphabet", r.probs, this.model.meta.classes, this.lastFeat);
+        if (adj.used) {
+          const ranked = adj.probs.map((p, i) => ({ index: i, label: this.model.meta.classes[i], confidence: p })).sort((a, b) => b.confidence - a.confidence);
+          r = { ...r, probs: adj.probs, ranked, top: ranked[0] };
+        }
+      }
       const vote = r.top.confidence >= this.minConfidence ? r.top.label : "?";
       this.votes.push(vote);
       if (this.votes.length > 5) this.votes.shift();

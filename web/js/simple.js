@@ -14,6 +14,7 @@ import { SIGN_STATE, isInSigningSpace, checkCameraFraming, computeHandMotionEner
 import { FingerspellRecognizer } from "./fingerspell.js";
 import { XmfFrameStore, XmfRecognizer, XmfAlphabet } from "./xmf.js";
 import { SpellingBuffer } from "./spelling.js";
+import { PersonalAdapter, SPELL_CLASS } from "./personal.js";
 
 const $ = (id) => document.getElementById(id);
 const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
@@ -94,6 +95,8 @@ class SimpleApp {
     this.testTarget = null;          // saat uji model di Kamus, hasil diarahkan ke Kamus
     this.concepts = [];              // 32 konsep yang benar-benar dikenali model
     this.anim = { speak: null, dict: null };
+    this.personal = new PersonalAdapter();   // kalibrasi pribadi (contoh rekaman pengguna, di localStorage)
+    this.calib = { armed: false, letterFeats: [], spellUntil: 0 };
 
     const sp = APP_CONFIG.spelling || {};
     this.spelling = new SpellingBuffer({
@@ -138,12 +141,18 @@ class SimpleApp {
     }
     await refs;
     const labels = this.recognizer.labels || [];
+    this.recognizer.personal = this.personal;
+    this.alphabet.personal = this.personal;
+    this.alphabet.onFeature = (feat) => this.onAlphabetFeature(feat);
+    this.bindCalibration();
     this.concepts = labels.map((g) => CLASSROOM_CONCEPTS.find((c) => c.bisindo === g) || { bisindo: g, id_text: g });
     this.buildDictionary();
 
     const pill = $("model-status");
     if (this.recognizer.engine === "xmf") {
       pill.textContent = `Model siap · ${labels.length} kata + A–Z`;
+      this.modelPillBase = pill.textContent;
+      this.updateCalibUI();
       pill.className = "pill pill-ok";
     } else {
       pill.textContent = status?.ready ? "Model cadangan aktif" : "Model gagal dimuat";
@@ -278,7 +287,10 @@ class SimpleApp {
       else this.fallbackSpeller.pushHandFrame(activeHand);
     };
 
-    if (this.mode === "ejaan") spell();
+    if (this.mode === "ejaan") {
+      spell();
+      if (this.practiceOn && (this.calib.armed || now < this.calib.spellUntil || this.recognizer.state === SIGN_STATE.RECORDING)) this.recognizer.pushFrame(kp86, { hasVisibleHand, timestamp: now });
+    }
     else if (this.mode === "kata") this.recognizer.pushFrame(kp86, { hasVisibleHand, timestamp: now });
     else {
       this.recognizer.pushFrame(kp86, { hasVisibleHand, timestamp: now });
@@ -333,11 +345,14 @@ class SimpleApp {
     if (this.testTarget) return this.showTestResult(pred);
     if (!pred) return;
     if (this.practiceOn) {
+      if (this.captureWordSample(pred)) return;
       const top = (pred.top3 || []).filter((t) => t.gloss).map((t) => ({ key: t.gloss, confidence: t.confidence }));
       if (top.length) this.onPracticeRead({ key: pred.canAutoSpeak ? pred.gloss : null, confidence: pred.confidence, top });
       return;
     }
     const held = this.heldLetters.length;
+    // Kalibrasi pribadi: jendela ini mirip rekaman "menahan huruf" pengguna -> ini mengeja, bukan kata
+    if (held >= 1 && pred.personalSpelling) { this.flushHeld(); return; }
     const accepted = Boolean(pred.canAutoSpeak && pred.gloss);
     const spellingLike = held >= 3 && (pred.confidence || 0) < 0.8;  // banyak huruf & kata tidak sangat yakin = mengeja
     let dropped = [];
@@ -663,6 +678,8 @@ class SimpleApp {
     $("practice-verdict").textContent = this.camOn ? "Silakan peragakan…" : "Tekan Mulai Kamera lalu peragakan.";
     $("practice-verdict").className = "practice-verdict";
     if (this.practiceOn) this.applyPracticeMode(key);
+    this.disarmCalib();
+    this.updateCalibUI();
   }
 
   onPracticeRead({ key, confidence, top }) {
@@ -680,6 +697,111 @@ class SimpleApp {
     } else {
       v.textContent = `Belum — terbaca ${key ? name(key) : "kurang jelas"}. Bandingkan bentuk tangan dengan contoh.`;
       v.className = "practice-verdict bad";
+    }
+  }
+
+  /* ---------- Kalibrasi pribadi ---------- */
+  bindCalibration() {
+    $("calib-toggle").addEventListener("change", (e) => {
+      this.personal.enabled = e.target.checked;
+      this.updateCalibUI();
+    });
+    $("calib-rec").addEventListener("click", () => {
+      if (this.calib.armed) return this.disarmCalib("Dibatalkan.");
+      if (!this.camOn) { $("calib-status").textContent = "Nyalakan kamera dulu (tombol Mulai Kamera)."; return; }
+      this.calib.armed = true;
+      this.calib.letterFeats = [];
+      $("calib-rec").classList.add("armed");
+      $("calib-rec").textContent = "● Merekam… peragakan sekarang";
+      const isLetter = this.dictKey.length === 1;
+      $("calib-status").textContent = isLetter
+        ? `Bentuk huruf ${this.dictKey} dan tahan diam ±1 detik, lalu turunkan tangan.`
+        : `Angkat tangan → peragakan "${this.label(this.dictKey)}" → turunkan tangan.`;
+    });
+    $("calib-undo").addEventListener("click", () => {
+      const kind = this.dictKey.length === 1 ? "alphabet" : "gloss";
+      this.personal.clear(kind, this.dictKey);
+      $("calib-status").textContent = "Contoh untuk target ini dihapus.";
+      this.updateCalibUI();
+    });
+    $("calib-reset").addEventListener("click", () => {
+      const b = $("calib-reset");
+      if (!b.dataset.confirm) {
+        b.dataset.confirm = "1";
+        b.textContent = "Klik sekali lagi untuk menghapus SEMUA kalibrasi";
+        setTimeout(() => { delete b.dataset.confirm; b.textContent = "Hapus semua kalibrasi"; }, 4000);
+        return;
+      }
+      delete b.dataset.confirm;
+      b.textContent = "Hapus semua kalibrasi";
+      this.personal.clear();
+      $("calib-status").textContent = "Semua kalibrasi dihapus.";
+      this.updateCalibUI();
+    });
+  }
+
+  disarmCalib(msg = null) {
+    this.calib.armed = false;
+    $("calib-rec").classList.remove("armed");
+    if (msg !== null) $("calib-status").textContent = msg;
+    this.updateCalibUI();
+  }
+
+  /** Rekam satu contoh KATA dari jendela isyarat yang baru selesai (sidik keluaran model mentah). */
+  captureWordSample(pred) {
+    if (!pred?.feat) return false;
+    const key = this.dictKey;
+    if (!key) return false;
+    if (key.length === 1) {
+      // jendela-kata saat pengguna menahan huruf -> contoh kelas khusus "mengeja" untuk mode Hibrid
+      if (performance.now() < this.calib.spellUntil + 2500 || this.calib.armed) this.personal.add("gloss", SPELL_CLASS, pred.feat, 26 * 3);
+      return true;   // target huruf: hasil pengenal kata tidak ditampilkan
+    }
+    if (!this.calib.armed) return false;
+    this.personal.add("gloss", key, pred.feat);
+    const n = this.personal.count("gloss", key);
+    this.disarmCalib(`✅ Contoh ${n} untuk "${this.label(key)}" tersimpan.${n < 3 ? " Rekam lagi." : " Cukup — coba peragakan lagi untuk menguji."}`);
+    return true;
+  }
+
+  /** Sidik model huruf dari tiap frame tangan diam; contoh disimpan setelah beberapa frame stabil. */
+  onAlphabetFeature(feat) {
+    const key = this.dictKey;
+    if (!this.practiceOn || !this.calib.armed || !key || key.length !== 1) return;
+    this.calib.letterFeats.push(feat);
+    if (this.calib.letterFeats.length < 4) return;
+    const f = this.calib.letterFeats[2];   // ambil frame tengah saat tangan sudah diam
+    this.personal.add("alphabet", key, f);
+    this.calib.spellUntil = performance.now() + 3000;   // jendela-kata yang sedang terbuka ikut direkam sebagai "mengeja"
+    const n = this.personal.count("alphabet", key);
+    this.disarmCalib(`✅ Contoh ${n} untuk huruf ${key} tersimpan.${n < 3 ? " Turunkan tangan, lalu rekam lagi." : " Cukup — coba peragakan lagi untuk menguji."}`);
+  }
+
+  updateCalibUI() {
+    const key = this.dictKey;
+    const rec = $("calib-rec"), undo = $("calib-undo");
+    if (key) {
+      const kind = key.length === 1 ? "alphabet" : "gloss";
+      const n = this.personal.count(kind, key);
+      if (!this.calib.armed) rec.textContent = `⏺ Rekam contoh (${Math.min(n, 3)}/3)`;
+      rec.disabled = !this.personal.enabled || this.recognizer.engine !== "xmf";
+      undo.disabled = n === 0;
+    }
+    const words = this.personal.classes("gloss").filter((c) => c !== SPELL_CLASS);
+    const letters = this.personal.classes("alphabet");
+    $("calib-summary").textContent = words.length || letters.length
+      ? `Terkalibrasi: ${words.length} kata, ${letters.length} huruf${this.personal.enabled ? "" : " (sedang tidak dipakai)"}.`
+      : "Belum ada kalibrasi.";
+    document.querySelectorAll("#dict-words .chip, #dict-letters .chip").forEach((b) => {
+      const k = b.dataset.key;
+      const has = this.personal.count(k.length === 1 ? "alphabet" : "gloss", k) > 0;
+      b.querySelector(".dot")?.remove();
+      if (has) b.insertAdjacentHTML("beforeend", '<span class="dot" title="sudah dikalibrasi"></span>');
+    });
+    const pill = $("model-status");
+    if (this.modelPillBase) {
+      const on = this.personal.enabled && (words.length || letters.length);
+      pill.textContent = on ? `${this.modelPillBase} · kalibrasi pribadi` : this.modelPillBase;
     }
   }
 

@@ -171,3 +171,9 @@ h1 { margin: 0; font-size: 1.45rem; font-weight: 800; letter-spacing: 0.06em; co
 .practice-verdict.near { background: var(--warn-soft); color: var(--warn); }
 .practice-verdict.bad { background: #fdecea; color: var(--danger); }
 #tab-dict .letters .chip { width: 36px; }
+.calib-box { margin-top: 12px; padding: 12px; border: 1px dashed #f0cf85; background: #fffbf2; border-radius: 10px; }
+.calib-box .card-head { margin-bottom: 6px; }
+.calib-status { margin: 8px 0 4px; font-weight: 700; color: var(--navy); min-height: 1.2em; }
+.calib-status:empty { display: none; }
+.btn.armed { background: var(--danger); border-color: var(--danger); color: #fff; animation: pulse 1.4s infinite; }
+.chip .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--amber); margin-left: 5px; vertical-align: middle; }

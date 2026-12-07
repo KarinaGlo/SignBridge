@@ -140,6 +140,20 @@
             <p id="practice-verdict" class="practice-verdict"></p>
             <p class="hint">Huruf: pakai satu atau dua tangan sesuai contoh, tahan diam ±1 detik di depan dada. Kata: angkat tangan → peragakan → turunkan tangan.</p>
           </div>
+          <div class="calib-box">
+            <div class="card-head">
+              <span class="who who-dengar">Kalibrasi untuk saya</span>
+              <label class="switch small"><input id="calib-toggle" type="checkbox" checked /> Pakai</label>
+            </div>
+            <p class="hint" style="margin-top:0">Kalau target ini sering salah terbaca, rekam 3 contoh isyaratmu sendiri. Model lalu menyesuaikan dengan gaya tanganmu (tersimpan di browser ini, tanpa melatih ulang).</p>
+            <div class="row">
+              <button id="calib-rec" class="btn accent" disabled>⏺ Rekam contoh (0/3)</button>
+              <button id="calib-undo" class="btn ghost" disabled>Hapus contoh target ini</button>
+            </div>
+            <p id="calib-status" class="calib-status"></p>
+            <p class="small muted" id="calib-summary">Belum ada kalibrasi.</p>
+            <button id="calib-reset" class="link">Hapus semua kalibrasi</button>
+          </div>
         </div>
       </div>
     </section>

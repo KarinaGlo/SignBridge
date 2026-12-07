@@ -4,7 +4,7 @@
  * Menyimpan aset statis (HTML, CSS, JS) dan model ONNX di Cache Storage.
  */
 
-const CACHE_NAME = "signbridge-v17-latihan";
+const CACHE_NAME = "signbridge-v18-kalibrasi";
 const CORE_ASSETS = [
   "./",
   "./index.html",
@@ -27,6 +27,7 @@ const CORE_ASSETS = [
   "./js/recorder.js",
   "./js/xmf.js",
   "./js/spelling.js",
+  "./js/personal.js",
   "./js/simple.js",
   "./js/app.js",
   "./model/labels.json",
